@@ -35,7 +35,7 @@ func (s *stubAI) SendMessage(ctx context.Context, p string, push *a2a.PushConfig
 func (s *stubAI) GetTask(ctx context.Context, id a2a.TaskID) (*domain.Task, error) {
 	return &domain.Task{A2ATaskID: id, State: s.getState}, nil
 }
-func (s *stubAI) SendInput(ctx context.Context, id a2a.TaskID, in string) (*domain.Task, error) {
+func (s *stubAI) SendInput(ctx context.Context, id a2a.TaskID, contextID, in string) (*domain.Task, error) {
 	return &domain.Task{A2ATaskID: id, State: a2a.TaskStateWorking}, nil
 }
 func (s *stubAI) Cancel(ctx context.Context, id a2a.TaskID) (*domain.Task, error) {

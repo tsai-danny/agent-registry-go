@@ -86,11 +86,13 @@ const (
 )
 
 // Envelope is the uniform error/response shell (PRD §6.1):
-// {state, message, artifacts, error?}.
+// {state, message, artifacts, messages, updated_at, error?}.
 type Envelope struct {
 	State     a2a.TaskState   `json:"state,omitempty"`
 	Message   string          `json:"message"`
 	Artifacts []*a2a.Artifact `json:"artifacts,omitempty"`
+	Messages  []*a2a.Message  `json:"messages,omitempty"`
+	UpdatedAt string          `json:"updated_at,omitempty"`
 	Error     *ErrorInfo      `json:"error,omitempty"`
 }
 

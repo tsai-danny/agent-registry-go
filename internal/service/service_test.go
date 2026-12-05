@@ -48,7 +48,7 @@ func (f *fakeAI) GetTask(ctx context.Context, id a2a.TaskID) (*domain.Task, erro
 	}
 	return &domain.Task{A2ATaskID: id, State: f.getState}, nil
 }
-func (f *fakeAI) SendInput(ctx context.Context, id a2a.TaskID, input string) (*domain.Task, error) {
+func (f *fakeAI) SendInput(ctx context.Context, id a2a.TaskID, contextID, input string) (*domain.Task, error) {
 	if f.inputErr != nil {
 		return nil, f.inputErr
 	}
@@ -212,6 +212,25 @@ func TestReadResourceNotFound(t *testing.T) {
 	}
 }
 
+func TestReadResourceEnvelopeHasMessagesAndTimestamp(t *testing.T) {
+	ai := &fakeAI{
+		sendResult: &a2aclient.CreateResult{A2ATaskID: "up-1", State: a2a.TaskStateCompleted},
+		getState:   a2a.TaskStateCompleted,
+	}
+	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
+	res, err := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := svc.ReadResource(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.UpdatedAt == "" {
+		t.Fatal("expected updated_at to be set")
+	}
+}
+
 func TestCancelTerminalIsIdempotent(t *testing.T) {
 	ai := &fakeAI{sendResult: &a2aclient.CreateResult{A2ATaskID: "u", State: a2a.TaskStateCompleted}}
 	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
@@ -257,7 +276,7 @@ func (s *sequenceAI) GetTask(ctx context.Context, id a2a.TaskID) (*domain.Task, 
 	}
 	return &domain.Task{A2ATaskID: id, State: st}, nil
 }
-func (s *sequenceAI) SendInput(ctx context.Context, id a2a.TaskID, in string) (*domain.Task, error) {
+func (s *sequenceAI) SendInput(ctx context.Context, id a2a.TaskID, contextID, in string) (*domain.Task, error) {
 	return &domain.Task{A2ATaskID: id, State: a2a.TaskStateWorking}, nil
 }
 func (s *sequenceAI) Cancel(ctx context.Context, id a2a.TaskID) (*domain.Task, error) {

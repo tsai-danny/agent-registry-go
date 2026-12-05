@@ -30,7 +30,7 @@ type A2AClient interface {
 	Endpoint() string
 	SendMessage(ctx context.Context, prompt string, push *a2a.PushConfig) (*a2aclient.CreateResult, error)
 	GetTask(ctx context.Context, taskID a2a.TaskID) (*domain.Task, error)
-	SendInput(ctx context.Context, taskID a2a.TaskID, input string) (*domain.Task, error)
+	SendInput(ctx context.Context, taskID a2a.TaskID, contextID, input string) (*domain.Task, error)
 	Cancel(ctx context.Context, taskID a2a.TaskID) (*domain.Task, error)
 }
 
@@ -203,7 +203,7 @@ func (s *Service) Input(ctx context.Context, taskID, input string) (*domain.Task
 			"bound endpoint "+t.BoundEndpoint+" was removed", false)
 	}
 	cli := s.newAI(t.BoundEndpoint)
-	updated, err := cli.SendInput(ctx, t.A2ATaskID, input)
+	updated, err := cli.SendInput(ctx, t.A2ATaskID, t.ContextID, input)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +271,8 @@ func (s *Service) ReadResource(ctx context.Context, taskID string) (*domain.Enve
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, domain.NewError("request_canceled",
+				"resource read canceled: "+ctx.Err().Error(), true)
 		case <-time.After(step):
 		}
 
@@ -315,6 +316,8 @@ func (s *Service) snapshotEnvelope(t *domain.Task) *domain.Envelope {
 		State:     t.State,
 		Message:   "task " + t.ID + " state " + t.State.String(),
 		Artifacts: t.Artifacts,
+		Messages:  t.Messages,
+		UpdatedAt: t.LastActivityAt.UTC().Format(time.RFC3339),
 	}
 }
 

@@ -61,6 +61,7 @@ func (r *Runner) sweep(ctx context.Context) {
 			r.cancel(cctx, t)
 			cancel()
 		}
+		r.st.MarkExpired(t.ID)
 		r.st.DeleteTask(t.ID)
 	}
 }

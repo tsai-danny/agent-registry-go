@@ -116,14 +116,14 @@ func (c *Client) GetTask(ctx context.Context, taskID a2a.TaskID) (*domain.Task, 
 }
 
 // SendInput forwards input for an input-required task to the bound endpoint.
-func (c *Client) SendInput(ctx context.Context, taskID a2a.TaskID, input string) (*domain.Task, error) {
+func (c *Client) SendInput(ctx context.Context, taskID a2a.TaskID, contextID, input string) (*domain.Task, error) {
 	cli, err := c.dial(ctx)
 	if err != nil {
 		return nil, endpointErr(c.endpoint, err)
 	}
 	defer cli.Destroy()
 
-	msg := a2a.NewMessageForTask(a2a.MessageRoleUser, taskInfo{taskID}, a2a.NewTextPart(input))
+	msg := a2a.NewMessageForTask(a2a.MessageRoleUser, taskInfo{taskID, contextID}, a2a.NewTextPart(input))
 	res, err := cli.SendMessage(ctx, &a2a.SendMessageRequest{Message: msg})
 	if err != nil {
 		return nil, forwardErr(c.endpoint, err)
@@ -161,10 +161,15 @@ func (c *Client) Cancel(ctx context.Context, taskID a2a.TaskID) (*domain.Task, e
 	}, nil
 }
 
-// taskInfo adapts a task id to a2a.TaskInfoProvider for NewMessageForTask.
-type taskInfo struct{ id a2a.TaskID }
+// taskInfo adapts a task/context id to a2a.TaskInfoProvider for NewMessageForTask.
+type taskInfo struct {
+	id        a2a.TaskID
+	contextID string
+}
 
-func (t taskInfo) TaskInfo() a2a.TaskInfo { return a2a.TaskInfo{TaskID: t.id} }
+func (t taskInfo) TaskInfo() a2a.TaskInfo {
+	return a2a.TaskInfo{TaskID: t.id, ContextID: t.contextID}
+}
 
 // NewTaskID returns a non-enumerable registry task id (UUIDv7, PRD §7.2/§10).
 func NewTaskID() string { return uuid.Must(uuid.NewV7()).String() }
@@ -175,15 +180,16 @@ func endpointErr(endpoint string, err error) error {
 		"cannot connect to endpoint "+endpoint+": "+err.Error(), true)
 }
 
-// forwardErr forwards A2A/transport errors. A missing task maps to
-// task_not_found; a not-cancelable terminal maps to already_terminal; others
-// are forwarded as endpoint errors with retryable=true (PRD §6.1, §6.3).
+// forwardErr forwards A2A/transport errors. The original A2A error is preserved
+// verbatim in the envelope message (PRD §6.1); the registry only classifies the
+// error code. A missing task maps to task_not_found; a not-cancelable terminal
+// maps to already_terminal; others map to endpoint_unavailable (retryable).
 func forwardErr(endpoint string, err error) error {
 	switch {
 	case errors.Is(err, a2a.ErrTaskNotFound):
-		return domain.NewError(domain.CodeTaskNotFound, "task not found at endpoint", false)
+		return domain.NewError(domain.CodeTaskNotFound, "task not found at endpoint: "+err.Error(), false)
 	case errors.Is(err, a2a.ErrTaskNotCancelable):
-		return domain.NewError(domain.CodeAlreadyTerminal, "task is already terminal", false)
+		return domain.NewError(domain.CodeAlreadyTerminal, "task is already terminal: "+err.Error(), false)
 	default:
 		return domain.NewError(domain.CodeEndpointUnavailable,
 			"endpoint "+endpoint+" error: "+err.Error(), true)

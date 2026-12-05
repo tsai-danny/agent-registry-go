@@ -63,6 +63,15 @@ func (s *Store) UpdateTaskState(id string, state a2a.TaskState, artifacts []*a2a
 	t.LastActivityAt = time.Now()
 }
 
+// MarkExpired flags a task as expired (GC by lifetime/idle, PRD §4.6).
+func (s *Store) MarkExpired(id string) {
+	s.mu.Lock()
+	if t, ok := s.tasks[id]; ok {
+		t.Expired = true
+	}
+	s.mu.Unlock()
+}
+
 // DeleteTask removes a task (after GC or expiry).
 func (s *Store) DeleteTask(id string) {
 	s.mu.Lock()
