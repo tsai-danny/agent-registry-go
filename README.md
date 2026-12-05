@@ -1,10 +1,8 @@
 # Agent Registry (Go)
 
-A2A agent 的**註冊、發現與任務編排中樞**。對 LLM 以 MCP 暴露 tools / resource，
-讓 LLM 能動態發現 A2A agent、提交任務、輪詢任務狀態，再以 function calling 編排多個 A2A agent 協作。
-
-> 本專案所稱的「agent」**特指實作 A2A protocol、有 agent-card、可透過 A2A client 連線的远端 A2A agent**；
-> 呼叫端 LLM / Agent Runtime（跑 MCP client 者）與 Agent Registry 本身都**不**算在這個「agent」範疇內。
+本 Agent Registry 用於**註冊 A2A agent，並提供發現與呼叫 A2A agent 的能力**。
+對 LLM 以 MCP 暴露 tools / resource，讓 LLM 能動態發現 A2A agent、提交任務、輪詢任務狀態，
+再以 function calling 編排多個 A2A agent 協作。
 
 > 這是給**人**讀的專案說明。給 coding agent 的開發慣例見 [AGENTS.md](AGENTS.md)；
 > 完整規格見 [PRD.md](PRD.md)（v1.0，定稿）。
