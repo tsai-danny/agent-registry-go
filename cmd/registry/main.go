@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net/http"
 	"os"
@@ -28,7 +29,13 @@ import (
 )
 
 func main() {
-	cfg := config.Load()
+	configPath := flag.String("config", "", "path to config.json (default: config.json next to the executable)")
+	flag.Parse()
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
 
 	// Card fetcher: resolve the agent card from the first endpoint.
 	fetcher := func(ctx context.Context, endpoint string) (*a2a.AgentCard, error) {

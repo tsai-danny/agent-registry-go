@@ -1,0 +1,17 @@
+{
+  "card_cache_ttl": "10m",
+  "search_top_k": 3,
+  "sysone_timeout": "30s",
+  "max_task_lifetime": "3h",
+  "idle_timeout": "30m",
+  "max_block_time": "30s",
+  "stale_fail_threshold": 3,
+
+  "sysone_base_url": "http://localhost:8080/v1/systemone",
+  "sysone_api_key": "",
+  "sysone_model": "",
+
+  "registry_addr": ":8081",
+  "mcp_transport": "stdio",
+  "mcp_addr": ":8082"
+}
