@@ -82,8 +82,9 @@ func (s *Service) Search(ctx context.Context, prompt string) (*SearchResult, err
 	desc := make(map[string]string, len(agents))
 	age := make(map[string]int64, len(agents))
 	for _, a := range agents {
-		// Lazy refresh: a query refreshes cards past TTL (PRD §3.4).
-		_, _ = s.st.EnsureFreshCard(ctx, a.ID)
+		// Lazy refresh: a query kicks an async refresh for stale/cold cards
+		// without blocking the search (PRD §3.4, stale-while-revalidate).
+		s.st.KickRefresh(a.ID)
 		snap, ok := s.st.CardSnapshot(a.ID)
 		if !ok {
 			continue

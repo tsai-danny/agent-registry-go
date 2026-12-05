@@ -29,6 +29,35 @@ func TestNotifyWithoutWaiterIsNoop(t *testing.T) {
 	st.Notify("t") // must not panic
 }
 
+func TestDeleteTaskClosesWaiter(t *testing.T) {
+	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
+	st.CreateTask(&domain.Task{ID: "t"})
+	ch := st.RegisterWaiter("t")
+	st.DeleteTask("t")
+	select {
+	case <-ch:
+		// closed on delete
+	case <-time.After(time.Second):
+		t.Fatal("DeleteTask did not close the waiter")
+	}
+	if w := st.WaitChannel("t"); w != nil {
+		t.Fatal("waiter should be removed after delete")
+	}
+}
+
+func TestRegisterWaiterClosesOld(t *testing.T) {
+	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
+	st.CreateTask(&domain.Task{ID: "t"})
+	old := st.RegisterWaiter("t")
+	_ = st.RegisterWaiter("t")
+	select {
+	case <-old:
+		// old closed when re-registered
+	case <-time.After(time.Second):
+		t.Fatal("RegisterWaiter did not close the previous waiter")
+	}
+}
+
 func TestClearWaiter(t *testing.T) {
 	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
 	st.CreateTask(&domain.Task{ID: "t"})

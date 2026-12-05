@@ -52,6 +52,20 @@ func (s *Store) ensureFreshCard(ctx context.Context, id string) (*a2a.AgentCard,
 	return card, nil
 }
 
+// KickRefresh triggers an async single-flight refresh for an agent regardless
+// of whether the cache is cold or stale, and returns immediately. Search uses
+// this so a cold cache does not serially block on every agent's card fetch
+// (PRD §3.4, stale-while-revalidate).
+func (s *Store) KickRefresh(id string) {
+	s.mu.Lock()
+	_, ok := s.agents[id]
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	s.kickRefresh(id)
+}
+
 // EnsureFreshCard refreshes the agent's card if it is past TTL, returning the
 // freshest available card without blocking on the refresh (PRD §3.4,
 // stale-while-revalidate, lazy-only). It is the query-time entry point used by

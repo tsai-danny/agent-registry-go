@@ -42,10 +42,14 @@ func (s *Store) WaitChannel(taskID string) <-chan struct{} {
 	return s.waiters[taskID]
 }
 
-// RegisterWaiter creates a notify channel for a task and returns it.
+// RegisterWaiter creates a notify channel for a task and returns it. If a
+// waiter already exists it is closed first so no hold is left waiting forever.
 func (s *Store) RegisterWaiter(taskID string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old, ok := s.waiters[taskID]; ok {
+		close(old)
+	}
 	ch := make(chan struct{})
 	s.waiters[taskID] = ch
 	return ch
@@ -115,6 +119,10 @@ func (s *Store) DeleteTask(id string) {
 	s.mu.Lock()
 	delete(s.tasks, id)
 	delete(s.subs, id)
+	if ch, ok := s.waiters[id]; ok {
+		close(ch)
+		delete(s.waiters, id)
+	}
 	s.mu.Unlock()
 }
 
