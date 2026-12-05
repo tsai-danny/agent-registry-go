@@ -41,6 +41,12 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, domain.NewError("bad_request", "missing task id", false))
 		return
 	}
+	// Verify the push came from the A2A server: it must echo the per-task token
+	// we set in PushConfig.Token (A2A-Notification-Token).
+	if r.Header.Get("A2A-Notification-Token") != taskID {
+		writeErr(w, http.StatusUnauthorized, domain.NewError("unauthorized", "invalid push token", false))
+		return
+	}
 	// Drain the body (the event payload is not trusted; polling is source of
 	// truth) and wake any hold waiting on this task.
 	_ = r.Body.Close()

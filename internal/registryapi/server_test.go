@@ -70,6 +70,7 @@ func TestPushCallbackWakes(t *testing.T) {
 	h := New(st)
 	ch := st.RegisterWaiter("t1")
 	req := httptest.NewRequest(http.MethodPost, "/push/t1", nil)
+	req.Header.Set("A2A-Notification-Token", "t1")
 	rec := httptest.NewRecorder()
 	h.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -79,6 +80,18 @@ func TestPushCallbackWakes(t *testing.T) {
 	case <-ch:
 	case <-time.After(time.Second):
 		t.Fatal("push callback did not notify")
+	}
+}
+
+func TestPushCallbackRejectsBadToken(t *testing.T) {
+	st := store.New(nil, store.StoreConfig{CardCacheTTL: time.Hour, StaleFailThreshold: 3})
+	h := New(st)
+	req := httptest.NewRequest(http.MethodPost, "/push/t1", nil)
+	req.Header.Set("A2A-Notification-Token", "wrong")
+	rec := httptest.NewRecorder()
+	h.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad token, got %d", rec.Code)
 	}
 }
 

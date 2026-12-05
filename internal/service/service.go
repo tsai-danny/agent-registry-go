@@ -165,6 +165,11 @@ func (s *Service) Invoke(ctx context.Context, agentID, prompt, creatorHint strin
 	} else if s.cfg.CallbackBaseURL != "" {
 		push = &a2a.PushConfig{URL: s.cfg.CallbackBaseURL + "/push/" + taskID}
 	}
+	// A per-task token lets the callback verify the push really came from the
+	// A2A server we sent the task to (A2A-Notification-Token).
+	if push != nil {
+		push.Token = taskID
+	}
 
 	cli := s.newAI(endpoint)
 	res, err := cli.SendMessage(ctx, prompt, push)
@@ -267,6 +272,10 @@ func (s *Service) ReadResource(ctx context.Context, taskID string) (*domain.Enve
 		pollStep = 10 * time.Millisecond
 	}
 	lastState := t.State
+	// The notify channel is an in-process hint: a push callback closes it to
+	// wake the hold early. Polling tasks/get stays the source of truth, so a
+	// push arriving in the ClearWaiter/RegisterWaiter gap is simply dropped and
+	// covered by the next poll (documented tradeoff, PRD §5.4).
 	notify := s.st.RegisterWaiter(t.ID)
 	defer s.st.ClearWaiter(t.ID)
 	for {
