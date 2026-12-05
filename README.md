@@ -1,145 +1,153 @@
 # Agent Registry
 
-讓被授權的 agent 能**動態發現並呼叫遠端 A2A agent** 的中樞服務。
+A hub that lets authorized agents **dynamically discover and invoke remote A2A agents**.
 
-Agent Registry 本身把「註冊、發現、呼叫 A2A agent」這段能力包成 MCP tools / resource，
-註冊進 MCP Gateway。於是任何被 Gateway 授權的 agent，不必事先知道對端位址或能力，
-就能在執行期依當前 request 與自身 RBAC，動態取得「有哪些 A2A agent 可用、該找誰、怎麼呼叫」的資訊，
-以近乎零侵入的方式獲得動態編排能力。
+Agent Registry packages "register, discover, and invoke A2A agents" into MCP tools / resources and
+registers them with the MCP Gateway. As a result, any agent authorized by the Gateway can, at runtime
+and according to its own RBAC and the current request, obtain information about which A2A agents are
+available, which one to pick, and how to call them — gaining dynamic orchestration with near-zero
+intrusion.
+
+> 中文版：[readme_tw.md](readme_tw.md)
 
 ---
 
-## 背景：能力的動態性
+## Background: dynamic capability
 
-傳統上，agent 要使用外部能力，得先把對端的位址、介面、憑證寫死在自己的設定裡。
-這在「對端會變動、且不同 request / 不同 agent 能用的能力不同」時會很快失效。
+Traditionally, an agent must hardcode the peer's address, interface, and credentials into its own
+configuration before it can use an external capability. This breaks down quickly when peers change and
+when different requests / different agents are allowed to use different capabilities.
 
-本專案的切入點是把這層動態性交給 **MCP Gateway**：
+This project hands that dynamic layer to the **MCP Gateway**:
 
-- Gateway 依 **agent 與 request user 的 RBAC** 決定「誰現在能用哪些 MCP 能力」。
-- Agent Registry 的 MCP tools 也註冊在 Gateway 中，因此**被授權的 agent** 自然取得
-  「動態發現、呼叫遠端 A2A agent」的能力——不需要改 agent 的程式碼或設定。
+- The Gateway decides, per **agent and request user RBAC**, "who can use which MCP capability right now".
+- Agent Registry's MCP tools are registered with the Gateway, so an **authorized agent** naturally gains
+  the ability to dynamically discover and invoke remote A2A agents — without changing the agent's code or
+  configuration.
 
 ```mermaid
 flowchart LR
-  RU[Request User] -->|身分委派 on-behalf-of| A[Agent Runtime]
+  RU[Request User] -->|delegation on-behalf-of| A[Agent Runtime]
   A -->|MCP client| GW[MCP Gateway]
   GW -->|RBAC: agent × request user| REG[Agent Registry]
-  REG -->|發現/呼叫| A2A[A2A Agents]
+  REG -->|discover/invoke| A2A[A2A Agents]
 ```
 
-Registry 在這條鏈路中只負責「把 A2A agent 的發現與呼叫」實作成 MCP 介面；
-認證、授權、路由由 MCP Gateway 負責，Registry 不重做 NLP、不改寫 A2A state/error。
+In this chain, Registry only implements "discovery and invocation of A2A agents" as an MCP interface;
+authentication, authorization, and routing are the Gateway's responsibility. Registry does not redo NLP
+and does not rewrite A2A state/error.
 
 ---
 
-## 它提供什麼
+## What it provides
 
-對 LLM / agent runtime 而言，Registry 暴露四個 tool 與一個 resource：
+To an LLM / agent runtime, Registry exposes four tools and one resource:
 
-| 能力 | MCP 介面 | 一句話說明 |
-|------|----------|------------|
-| 發現 | `search_agents` | 自然語言需求 → 排序候選 A2A agent |
-| 呼叫 | `invoke_agent` | 對選定 agent 建立 A2A task，取得 task id |
-| 補充 | `input_prompt` | task 卡在 `input-required` 時補上指示 |
-| 中止 | `cancel_task` | 主動終止 task（由呼叫端自行判斷時機） |
-| 追蹤 | `agent://{task_id}` | 輪詢 task state 直到 terminal |
+| Capability | MCP interface | One-liner |
+|------------|---------------|-----------|
+| Discover | `search_agents` | Natural-language need → ranked candidate A2A agents |
+| Invoke | `invoke_agent` | Create an A2A task on the chosen agent, get a task id |
+| Supply | `input_prompt` | Provide input when a task is stuck in `input-required` |
+| Cancel | `cancel_task` | Proactively terminate a task (timing decided by the caller) |
+| Track | `agent://{task_id}` | Poll task state until terminal |
 
-細節（參數、錯誤碼、狀態機、資料模型）都在 [PRD.md](PRD.md)，這裡不重複；
-想知道「為什麼這樣設計」看 PRD，想知道「怎麼跑起來」看下面。
+Details (parameters, error codes, state machine, data model) live in [PRD.md](PRD.md) and are not
+repeated here. For "why it is designed this way" read the PRD; for "how to run it" read below.
 
 ---
 
-## 架構
+## Architecture
 
 ```mermaid
 flowchart LR
-  RU[Request User] -->|身分委派| A[Agent Runtime]
+  RU[Request User] -->|delegation| A[Agent Runtime]
   A -->|completions| LLMGW[LLM Gateway]
-  LLMGW -->|provider 路由| LLM[LLM Provider]
+  LLMGW -->|provider routing| LLM[LLM Provider]
   A -->|MCP client| MCPGW[MCP Gateway]
   MCPGW -->|RBAC| REG[Agent Registry]
   REG -->|sysone API| DM[Local Decision Model]
   REG -->|A2A client| EP[A2A Agent Endpoint]
 ```
 
-Agent Runtime 同時連 **LLM Gateway**（推論平面，決定走哪個 LLM provider）與
-**MCP Gateway**（工具平面）；Registry 是 MCP Gateway 的後端 MCP server，
-decision model 由 Registry 直接呼叫。
+The Agent Runtime connects to both the **LLM Gateway** (inference plane, picks the LLM provider) and the
+**MCP Gateway** (tool plane). Registry is a backend MCP server of the MCP Gateway, and the decision model
+is called directly by Registry.
 
-Registry 內部依責任分層，每層對應 PRD 的章節：
+Registry is layered by responsibility, each layer mapping to a PRD section:
 
-| 層 | 套件 | 責任 |
-|----|------|------|
-| 介面 | `internal/mcpserver`、`internal/registryapi` | MCP tools/resource、註冊 REST API |
-| 編排 | `internal/service` | 串接發現/呼叫/追蹤，resource hold |
-| 狀態 | `internal/store` | 單點 in-memory：RR、card cache、task、subscription |
-| 依賴 | `internal/sysone`、`internal/a2a` | decision model、A2A client |
-| 其他 | `internal/config`、`internal/domain`、`internal/gc` | 設定、資料模型/錯誤碼、背景回收 |
+| Layer | Package | Responsibility |
+|-------|---------|----------------|
+| Interface | `internal/mcpserver`, `internal/registryapi` | MCP tools/resource, registration REST API |
+| Orchestration | `internal/service` | Wire discover/invoke/track, resource hold |
+| State | `internal/store` | Single-point in-memory: RR, card cache, task, subscription |
+| Dependencies | `internal/sysone`, `internal/a2a` | Decision model, A2A client |
+| Other | `internal/config`, `internal/domain`, `internal/gc` | Config, data model/error codes, background GC |
 
 ---
 
-## 設定
+## Configuration
 
-設定來源優先序（低 → 高）：**程式預設 < config 檔 < 環境變數**。
-啟動時預設讀同目錄的 `config.json`（不存在則用預設），可用 `--config <path>` 指定其他路徑；
-環境變數永遠優先，因此 secret（如 `SYSTEMONE_API_KEY`）不必進檔案。
-local decision model 的 api key 可為空。範例見 [config_example.json](config_example.json)。
+Config precedence (low → high): **program defaults < config file < environment variables**.
+On startup it reads `config.json` from the same directory by default (falls back to defaults if absent);
+use `--config <path>` for another location. Environment variables always win, so secrets (e.g.
+`SYSTEMONE_API_KEY`) need not live in a file. The local decision model's API key may be empty.
+See [config_example.json](config_example.json).
 
-| config key | 環境變數 | 預設 | 說明 |
-|------------|----------|------|------|
-| `sysone_base_url` | `SYSTEMONE_URL` | `http://localhost:8080/v1/systemone` | decision model 端點 |
-| `sysone_api_key` | `SYSTEMONE_API_KEY` | 空 | bearer token（不落日誌；local model 可空） |
-| `sysone_model` | `SYSTEMONE_MODEL` | — | router 模式才用 |
+| config key | Env var | Default | Description |
+|------------|---------|---------|-------------|
+| `sysone_base_url` | `SYSTEMONE_URL` | `http://localhost:8080/v1/systemone` | Decision model endpoint |
+| `sysone_api_key` | `SYSTEMONE_API_KEY` | empty | Bearer token (not logged; may be empty for local model) |
+| `sysone_model` | `SYSTEMONE_MODEL` | — | Used only in router mode |
 | `sysone_timeout` | `SYSONE_TIMEOUT` | `30s` | sysone client timeout |
-| `search_top_k` | `SEARCH_TOP_K` | `3` | `search_agents` 候選數 |
-| `card_cache_ttl` | `CARD_CACHE_TTL` | `10m` | card cache 逾時觸發 async refresh |
-| `stale_fail_threshold` | — | `3` | card refresh 連續失敗達門檻 → `agent_stale` |
-| `max_block_time` | `MAX_BLOCK_TIME` | `30s` | resource read hold 最長時間 |
-| `idle_timeout` | `IDLE_TIMEOUT` | `30m` | task 無活動 GC 門檻 |
-| `max_task_lifetime` | `MAX_TASK_LIFETIME` | `3h` | task 最長生命期 |
-| `registry_addr` | `REGISTRY_ADDR` | `:8081` | 註冊 API listen |
+| `search_top_k` | `SEARCH_TOP_K` | `3` | `search_agents` candidate count |
+| `card_cache_ttl` | `CARD_CACHE_TTL` | `10m` | Card cache TTL before async refresh |
+| `stale_fail_threshold` | — | `3` | Consecutive refresh failures → `agent_stale` |
+| `max_block_time` | `MAX_BLOCK_TIME` | `30s` | Max resource read hold |
+| `idle_timeout` | `IDLE_TIMEOUT` | `30m` | Task idle GC threshold |
+| `max_task_lifetime` | `MAX_TASK_LIFETIME` | `3h` | Max task lifetime |
+| `registry_addr` | `REGISTRY_ADDR` | `:8081` | Registration API listen |
 | `mcp_addr` | `MCP_ADDR` | `:8082` | MCP streamable HTTP listen |
 
-duration 欄位在 config 檔用 Go duration 字串（`"10m"`、`"30s"`、`"3h"`）。
+Duration fields use Go duration strings in the config file (`"10m"`, `"30s"`, `"3h"`).
 
 ---
 
-## 開發
+## Development
 
 ```bash
-go build ./...     # 建置
-go test ./...      # 測試（httptest mock，deterministic）
-gofmt -w .         # 格式化
-go vet ./...       # 靜態檢查
+go build ./...     # build
+go test ./...      # test (httptest mocks, deterministic)
+gofmt -w .         # format
+go vet ./...       # static checks
 ```
 
-給 coding agent 的開發慣例（不可跨越的責任邊界、核心不變量、PRD 章節對應）見 [AGENTS.md](AGENTS.md)。
+For coding-agent conventions (responsibility boundaries that must not be crossed, core invariants, PRD
+section mapping) see [AGENTS.md](AGENTS.md).
 
 ---
 
-## 執行
+## Run
 
 ```bash
-# MCP (streamable HTTP) + 註冊 API
+# MCP (streamable HTTP) + registration API
 go run ./cmd/registry
 
-# 自訂 listen 位址
+# Custom listen addresses
 MCP_ADDR=:8082 REGISTRY_ADDR=:8081 go run ./cmd/registry
 
-# 指定 config 檔
+# Specify a config file
 go run ./cmd/registry --config /path/to/config.json
 
-# Windows：測試服務啟動範例
+# Windows: test service startup example
 run_test_service.bat
 ```
 
 ---
 
-## 參考
+## References
 
 - A2A protocol: <https://a2a-protocol.org/latest/> ; a2a-go: <https://github.com/a2aproject/a2a-go>
 - MCP: <https://modelcontextprotocol.io/> ; go-sdk: <https://github.com/modelcontextprotocol/go-sdk>
 - Decision models in llama.cpp: <https://huggingface.co/blog/ggml-org/decision-models-in-llamacpp>
 - sysone: <https://github.com/tsai-danny/sysone>
-- 規格：[PRD.md](PRD.md)｜開發慣例：[AGENTS.md](AGENTS.md)
+- Spec: [PRD.md](PRD.md) | Conventions: [AGENTS.md](AGENTS.md)
