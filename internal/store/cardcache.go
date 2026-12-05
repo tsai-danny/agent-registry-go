@@ -1,0 +1,187 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
+	"github.com/tsai-danny/agent-registry-go/internal/domain"
+)
+
+// CardState is a snapshot of an agent's card freshness for search ranking.
+type CardState struct {
+	Card    *a2a.AgentCard
+	Age     time.Duration
+	Stale   bool
+	Fresh   bool // within TTL
+	TooOld  bool // beyond 2x TTL (PRD §3.4: down-weight or exclude)
+	Missing bool // no card yet
+}
+
+// ensureFreshCard returns the agent's card, refreshing it if stale. When the
+// cached card is past TTL it triggers a single-flight async refresh and returns
+// the current (stale) card immediately — the query never blocks on refresh
+// (PRD §3.4, stale-while-revalidate, lazy-only).
+//
+// On a cold cache (no card yet) it refreshes synchronously so the first query
+// has data (PRD §3.5).
+func (s *Store) ensureFreshCard(ctx context.Context, id string) (*a2a.AgentCard, error) {
+	s.mu.Lock()
+	a, ok := s.agents[id]
+	if !ok || !a.Active() {
+		s.mu.Unlock()
+		return nil, domain.NewError(domain.CodeTaskNotFound, "agent "+id+" not found", false)
+	}
+	age := time.Since(a.LastRefreshedAt)
+	cold := a.Card == nil
+	stale := age > s.cfg.CardCacheTTL
+	s.mu.Unlock()
+
+	if !cold && !stale {
+		return a.Card, nil
+	}
+
+	if cold {
+		// Synchronous first fetch.
+		return s.refreshSync(ctx, id)
+	}
+
+	// Warm-but-stale: kick async single-flight refresh, return stale card now.
+	s.kickRefresh(id)
+	return a.Card, nil
+}
+
+// CardSnapshot returns freshness metadata for ranking without blocking.
+func (s *Store) CardSnapshot(id string) (CardState, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.agents[id]
+	if !ok || !a.Active() {
+		return CardState{}, false
+	}
+	age := time.Since(a.LastRefreshedAt)
+	cs := CardState{
+		Card:    a.Card,
+		Age:     age,
+		Stale:   a.Stale,
+		Missing: a.Card == nil,
+		Fresh:   age <= s.cfg.CardCacheTTL,
+		TooOld:  age > 2*s.cfg.CardCacheTTL,
+	}
+	return cs, true
+}
+
+// refreshSync performs a blocking refresh with single-flight coalescing.
+func (s *Store) refreshSync(ctx context.Context, id string) (*a2a.AgentCard, error) {
+	call := s.beginRefresh(id)
+	select {
+	case <-call.done:
+		return call.card, call.err
+	case <-ctx.Done():
+		// Wait for in-flight to finish to avoid leaking the goroutine, then
+		// surface ctx error.
+		<-call.done
+		return nil, ctx.Err()
+	}
+}
+
+// kickRefresh starts an async single-flight refresh if none is running.
+func (s *Store) kickRefresh(id string) {
+	s.mu.Lock()
+	if _, running := s.inflight[id]; running {
+		s.mu.Unlock()
+		return
+	}
+	call := &refreshCall{done: make(chan struct{})}
+	s.inflight[id] = call
+	s.mu.Unlock()
+	go s.runRefresh(id, call)
+}
+
+// beginRefresh returns an existing in-flight call or starts a new synchronous
+// one tracked in the map.
+func (s *Store) beginRefresh(id string) *refreshCall {
+	s.mu.Lock()
+	if c, ok := s.inflight[id]; ok {
+		s.mu.Unlock()
+		return c
+	}
+	call := &refreshCall{done: make(chan struct{})}
+	s.inflight[id] = call
+	s.mu.Unlock()
+	go s.runRefresh(id, call)
+	return call
+}
+
+// runRefresh fetches the card and records the result.
+func (s *Store) runRefresh(id string, call *refreshCall) {
+	s.mu.Lock()
+	a, ok := s.agents[id]
+	var endpoints []string
+	if ok {
+		endpoints = append([]string(nil), a.Endpoints...)
+	}
+	s.mu.Unlock()
+
+	if !ok || len(endpoints) == 0 {
+		call.err = domain.NewError(domain.CodeEndpointUnavailable, "agent "+id+" has no endpoints", true)
+		close(call.done)
+		s.clearInflight(id, call)
+		return
+	}
+
+	// Refresh against the first endpoint (cards are homogeneous per §3.3).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	card, err := s.fetcher(ctx, endpoints[0])
+	cancel()
+
+	s.mu.Lock()
+	if a, ok := s.agents[id]; ok && a.Active() {
+		if err != nil {
+			a.RefreshFailCount++
+			if a.RefreshFailCount >= s.cfg.StaleFailThreshold {
+				a.Stale = true
+			}
+		} else {
+			a.Card = card
+			a.LastRefreshedAt = time.Now()
+			a.Stale = false
+			a.RefreshFailCount = 0
+		}
+	}
+	s.mu.Unlock()
+
+	call.card, call.err = card, err
+	close(call.done)
+	s.clearInflight(id, call)
+}
+
+func (s *Store) clearInflight(id string, call *refreshCall) {
+	s.mu.Lock()
+	if s.inflight[id] == call {
+		delete(s.inflight, id)
+	}
+	s.mu.Unlock()
+}
+
+// MarkStaleDropped is a helper for tests to force an agent stale.
+func (s *Store) MarkStaleDropped(id string) {
+	s.mu.Lock()
+	if a, ok := s.agents[id]; ok {
+		a.Stale = true
+	}
+	s.mu.Unlock()
+}
+
+// BackdateTaskActivity shifts a task's activity/creation timestamps into the
+// past for GC testing. It is a test helper.
+func (s *Store) BackdateTaskActivity(id string, activityAgo, createdAgo time.Duration) {
+	s.mu.Lock()
+	if t, ok := s.tasks[id]; ok {
+		now := time.Now()
+		t.LastActivityAt = now.Add(-activityAgo)
+		t.CreatedAt = now.Add(-createdAgo)
+	}
+	s.mu.Unlock()
+}

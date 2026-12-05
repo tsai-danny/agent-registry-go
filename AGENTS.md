@@ -16,7 +16,7 @@
 
 ## Setup / Build / Test 指令
 
-> 專案尚無程式碼，以下為標準 Golang 工作流；落地後請補實作細節。
+> 專案已落地，套件結構：`cmd/registry`（entrypoint）、`internal/{config,domain,store,service,sysone,a2a,mcpserver,registryapi,gc}`。
 
 ```bash
 # 下載依賴
