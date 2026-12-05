@@ -22,14 +22,14 @@ Agent Registry 本身把「註冊、發現、呼叫 A2A agent」這段能力包�
 
 ```mermaid
 flowchart LR
-  U[Request User] -->|RBAC| GW[MCP Gateway]
-  A[Agent] -->|MCP| GW
-  GW -->|授權後路由| REG[Agent Registry]
+  RU[Request User] -->|身分委派 on-behalf-of| A[Agent Runtime]
+  A -->|MCP client| GW[MCP Gateway]
+  GW -->|RBAC: agent × request user| REG[Agent Registry]
   REG -->|發現/呼叫| A2A[A2A Agents]
 ```
 
 Registry 在這條鏈路中只負責「把 A2A agent 的發現與呼叫」實作成 MCP 介面；
-認證、授權、路由由 Gateway 負責，Registry 不重做 NLP、不改寫 A2A state/error。
+認證、授權、路由由 MCP Gateway 負責，Registry 不重做 NLP、不改寫 A2A state/error。
 
 ---
 
@@ -54,11 +54,18 @@ Registry 在這條鏈路中只負責「把 A2A agent 的發現與呼叫」實作
 
 ```mermaid
 flowchart LR
-  LLM[LLM / Agent Runtime] -->|MCP| GW[LLM Gateway]
-  GW --> REG[Agent Registry]
+  RU[Request User] -->|身分委派| A[Agent Runtime]
+  A -->|completions| LLMGW[LLM Gateway]
+  LLMGW -->|provider 路由| LLM[LLM Provider]
+  A -->|MCP client| MCPGW[MCP Gateway]
+  MCPGW -->|RBAC| REG[Agent Registry]
   REG -->|sysone API| DM[Local Decision Model]
   REG -->|A2A client| EP[A2A Agent Endpoint]
 ```
+
+Agent Runtime 同時連 **LLM Gateway**（推論平面，決定走哪個 LLM provider）與
+**MCP Gateway**（工具平面）；Registry 是 MCP Gateway 的後端 MCP server，
+decision model 由 Registry 直接呼叫。
 
 Registry 內部依責任分層，每層對應 PRD 的章節：
 

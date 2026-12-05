@@ -30,22 +30,32 @@
 
 ```mermaid
 flowchart LR
-  LLM[LLM / Agent Runtime] -->|MCP| GW[LLM Gateway]
-  GW --> REG[Agent Registry]
+  RU[Request User] -->|身分委派 on-behalf-of| A[Agent Runtime]
+  A -->|completions| LLMGW[LLM Gateway]
+  LLMGW -->|provider 路由| LLM[LLM Provider]
+  A -->|MCP client| MCPGW[MCP Gateway]
+  MCPGW -->|RBAC: agent × request user| REG[Agent Registry]
   REG -->|sysone API| DM[Local Decision Model]
-  REG -->|A2A client| EP[Agent Gateway Endpoint]
+  REG -->|A2A client| EP[A2A Agent Endpoint]
 ```
+
+> Agent Runtime 同時是 **LLM Gateway**（推論平面，決定走哪個 LLM provider）與
+> **MCP Gateway**（工具平面，認證與 RBAC）的 client。Agent Registry 是掛在
+> MCP Gateway 後端的 MCP server；request user 為被 agent 代表（on-behalf-of）的
+> 身分主體，RBAC 依 `agent 身分 × request user` 判定。
 
 ### 2.1 責任切分
 
 | 元件 | 責任 | 不負責 |
 |------|------|--------|
-| **LLM Gateway** | 認證、路由；decision model 掛於其後以簡化自然語言處理 | — |
-| **Agent Registry**（本系統） | agent 註冊、card cache、task 編排、MCP tools/resource | 重做 NLP；改寫 A2A state/error |
+| **LLM Gateway** | 推論平面：認證、路由到 LLM provider | 工具發現/編排 |
+| **MCP Gateway** | 工具平面：認證、RBAC（agent × request user）、把工具請求路由到後端 MCP server | 重做 NLP；改寫 A2A state/error |
+| **Agent Registry**（本系統） | agent 註冊、card cache、task 編排、MCP tools/resource；直接呼叫 decision model | 重做 NLP；改寫 A2A state/error |
 | **Local Decision Model** | 本地 choice-type model，對 choice 問題打分 | 不對外暴露、非跨信任邊界 |
 | **Agent Gateway Endpoint** | A2A agent 實際所在；agent id 對應的 endpoint 通常在此 | — |
 
 - Registry 只把 decision model 的 choice 結果轉成 `agent id + description`，不自行做自然語言理解。
+- decision model 由 **Registry 直接呼叫**（見 §4.2），非掛於 Gateway 之後。
 
 ---
 
