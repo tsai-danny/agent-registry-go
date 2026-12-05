@@ -9,6 +9,7 @@ package a2a
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
@@ -17,25 +18,84 @@ import (
 	"github.com/tsai-danny/agent-registry-go/internal/domain"
 )
 
-// Client talks to a single A2A endpoint.
-type Client struct {
-	endpoint string
+// Clients caches one a2aclient per endpoint so repeated read/poll calls reuse
+// the connection instead of re-dialing (PRD §5.2).
+type Clients struct {
+	mu      sync.Mutex
+	clients map[string]*a2aclient.Client
 }
 
-// New binds to an endpoint URL (JSON-RPC transport).
-func New(endpoint string) *Client { return &Client{endpoint: endpoint} }
+// NewClients creates an empty cache.
+func NewClients() *Clients {
+	return &Clients{clients: make(map[string]*a2aclient.Client)}
+}
 
-// Endpoint returns the bound endpoint.
-func (c *Client) Endpoint() string { return c.endpoint }
+// Get returns a cached client for endpoint, dialing once if needed.
+func (c *Clients) Get(ctx context.Context, endpoint string) (*a2aclient.Client, error) {
+	c.mu.Lock()
+	if cli, ok := c.clients[endpoint]; ok {
+		c.mu.Unlock()
+		return cli, nil
+	}
+	c.mu.Unlock()
 
-// dial creates an A2A client for the endpoint.
-func (c *Client) dial(ctx context.Context) (*a2aclient.Client, error) {
-	iface := a2a.NewAgentInterface(c.endpoint, a2a.TransportProtocolJSONRPC)
+	iface := a2a.NewAgentInterface(endpoint, a2a.TransportProtocolJSONRPC)
 	cli, err := a2aclient.NewFromEndpoints(ctx, []*a2a.AgentInterface{iface})
 	if err != nil {
 		return nil, err
 	}
+
+	c.mu.Lock()
+	if existing, ok := c.clients[endpoint]; ok {
+		c.mu.Unlock()
+		_ = cli.Destroy()
+		return existing, nil
+	}
+	c.clients[endpoint] = cli
+	c.mu.Unlock()
 	return cli, nil
+}
+
+// Close destroys all cached clients.
+func (c *Clients) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, cli := range c.clients {
+		_ = cli.Destroy()
+	}
+	c.clients = make(map[string]*a2aclient.Client)
+}
+
+// Client talks to a single A2A endpoint.
+type Client struct {
+	endpoint string
+	shared   *Clients
+}
+
+// New binds to an endpoint URL (JSON-RPC transport) with its own connection.
+func New(endpoint string) *Client { return &Client{endpoint: endpoint} }
+
+// NewShared binds to an endpoint using a shared client cache.
+func NewShared(endpoint string, shared *Clients) *Client {
+	return &Client{endpoint: endpoint, shared: shared}
+}
+
+// Endpoint returns the bound endpoint.
+func (c *Client) Endpoint() string { return c.endpoint }
+
+// dial returns a client for the endpoint and whether it is shared (callers must
+// not Destroy a shared client).
+func (c *Client) dial(ctx context.Context) (*a2aclient.Client, bool, error) {
+	if c.shared != nil {
+		cli, err := c.shared.Get(ctx, c.endpoint)
+		return cli, true, err
+	}
+	iface := a2a.NewAgentInterface(c.endpoint, a2a.TransportProtocolJSONRPC)
+	cli, err := a2aclient.NewFromEndpoints(ctx, []*a2a.AgentInterface{iface})
+	if err != nil {
+		return nil, false, err
+	}
+	return cli, false, nil
 }
 
 // CreateResult is the outcome of SendMessage.
@@ -53,11 +113,13 @@ type CreateResult struct {
 // Transport/connection failures map to endpoint_unavailable (retryable);
 // A2A-level errors are forwarded as-is (PRD §4.3).
 func (c *Client) SendMessage(ctx context.Context, prompt string, push *a2a.PushConfig) (*CreateResult, error) {
-	cli, err := c.dial(ctx)
+	cli, shared, err := c.dial(ctx)
 	if err != nil {
 		return nil, endpointErr(c.endpoint, err)
 	}
-	defer cli.Destroy()
+	if !shared {
+		defer cli.Destroy()
+	}
 
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(prompt))
 	req := &a2a.SendMessageRequest{
@@ -96,11 +158,13 @@ func (c *Client) SendMessage(ctx context.Context, prompt string, push *a2a.PushC
 
 // GetTask polls the task state (source of truth, PRD §5.2).
 func (c *Client) GetTask(ctx context.Context, taskID a2a.TaskID) (*domain.Task, error) {
-	cli, err := c.dial(ctx)
+	cli, shared, err := c.dial(ctx)
 	if err != nil {
 		return nil, endpointErr(c.endpoint, err)
 	}
-	defer cli.Destroy()
+	if !shared {
+		defer cli.Destroy()
+	}
 
 	t, err := cli.GetTask(ctx, &a2a.GetTaskRequest{ID: taskID})
 	if err != nil {
@@ -117,11 +181,13 @@ func (c *Client) GetTask(ctx context.Context, taskID a2a.TaskID) (*domain.Task, 
 
 // SendInput forwards input for an input-required task to the bound endpoint.
 func (c *Client) SendInput(ctx context.Context, taskID a2a.TaskID, contextID, input string) (*domain.Task, error) {
-	cli, err := c.dial(ctx)
+	cli, shared, err := c.dial(ctx)
 	if err != nil {
 		return nil, endpointErr(c.endpoint, err)
 	}
-	defer cli.Destroy()
+	if !shared {
+		defer cli.Destroy()
+	}
 
 	msg := a2a.NewMessageForTask(a2a.MessageRoleUser, taskInfo{taskID, contextID}, a2a.NewTextPart(input))
 	res, err := cli.SendMessage(ctx, &a2a.SendMessageRequest{Message: msg})
@@ -142,11 +208,13 @@ func (c *Client) SendInput(ctx context.Context, taskID a2a.TaskID, contextID, in
 
 // Cancel cancels the task at the bound endpoint.
 func (c *Client) Cancel(ctx context.Context, taskID a2a.TaskID) (*domain.Task, error) {
-	cli, err := c.dial(ctx)
+	cli, shared, err := c.dial(ctx)
 	if err != nil {
 		return nil, endpointErr(c.endpoint, err)
 	}
-	defer cli.Destroy()
+	if !shared {
+		defer cli.Destroy()
+	}
 
 	t, err := cli.CancelTask(ctx, &a2a.CancelTaskRequest{ID: taskID})
 	if err != nil {

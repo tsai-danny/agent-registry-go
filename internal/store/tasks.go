@@ -111,12 +111,6 @@ func (s *Store) GetSubscription(taskID string) (*domain.Subscription, bool) {
 	return &cp, true
 }
 
-// NotifyWaiters is the wake mechanism for resource holds. It is a no-op here;
-// the MCP layer polls tasks/get (source of truth) and uses push only as a hint.
-// This hook exists so a future in-process notifier can be wired without
-// changing the store API.
-func (s *Store) NotifyWaiters(taskID string) {}
-
 // Expired reports whether a task has exceeded its lifetime or idle threshold.
 func Expired(t *domain.Task, now time.Time, maxLifetime, idleTimeout time.Duration) bool {
 	if !t.CreatedAt.IsZero() && now.Sub(t.CreatedAt) > maxLifetime {

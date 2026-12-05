@@ -103,8 +103,12 @@ func (s *Store) Register(ctx context.Context, id string, endpoints []string) (*d
 	s.agents[id] = a
 	s.mu.Unlock()
 
-	// Warm the cache synchronously (best-effort; failure marks stale).
-	_, _ = s.ensureFreshCard(ctx, id)
+	// Warm the cache synchronously (best-effort; failure marks stale). Use an
+	// independent timeout so a client disconnect on the request ctx does not
+	// fail the first refresh.
+	warmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _ = s.ensureFreshCard(warmCtx, id)
 	return a, nil
 }
 

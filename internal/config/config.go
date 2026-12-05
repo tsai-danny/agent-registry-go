@@ -8,7 +8,9 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -121,8 +123,12 @@ func (c *Config) applyFile(path string) error {
 		return err
 	}
 	var fc fileConfig
-	if err := json.Unmarshal(data, &fc); err != nil {
-		return err
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fc); err != nil {
+		// Surface unknown/misspelled keys as an error so config mistakes are
+		// not silently ignored.
+		return fmt.Errorf("invalid config file %s: %w", path, err)
 	}
 	fc.applyTo(c)
 	return nil

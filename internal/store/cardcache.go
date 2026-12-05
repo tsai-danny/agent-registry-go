@@ -14,7 +14,6 @@ type CardState struct {
 	Card    *a2a.AgentCard
 	Age     time.Duration
 	Stale   bool
-	Fresh   bool // within TTL
 	TooOld  bool // beyond 2x TTL (PRD §3.4: down-weight or exclude)
 	Missing bool // no card yet
 }
@@ -75,7 +74,6 @@ func (s *Store) CardSnapshot(id string) (CardState, bool) {
 		Age:     age,
 		Stale:   a.Stale,
 		Missing: a.Card == nil,
-		Fresh:   age <= s.cfg.CardCacheTTL,
 		TooOld:  age > 2*s.cfg.CardCacheTTL,
 	}
 	return cs, true
@@ -170,15 +168,6 @@ func (s *Store) clearInflight(id string, call *refreshCall) {
 	s.mu.Lock()
 	if s.inflight[id] == call {
 		delete(s.inflight, id)
-	}
-	s.mu.Unlock()
-}
-
-// MarkStaleDropped is a helper for tests to force an agent stale.
-func (s *Store) MarkStaleDropped(id string) {
-	s.mu.Lock()
-	if a, ok := s.agents[id]; ok {
-		a.Stale = true
 	}
 	s.mu.Unlock()
 }

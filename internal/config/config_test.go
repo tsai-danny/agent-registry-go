@@ -73,6 +73,15 @@ func TestMalformedFileErrors(t *testing.T) {
 	}
 }
 
+func TestUnknownFieldErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	os.WriteFile(path, []byte(`{"search_top_k":3,"mcp_transport":"http"}`), 0o644)
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected error for unknown config key")
+	}
+}
+
 func TestEmptyAPIKeyAllowed(t *testing.T) {
 	t.Setenv("SYSTEMONE_API_KEY", "")
 	cfg := Default()

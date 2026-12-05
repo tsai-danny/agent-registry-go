@@ -45,10 +45,11 @@ type Service struct {
 	newAI A2AFactory
 }
 
-// New builds a Service with the real A2A client factory.
+// New builds a Service with the real A2A client factory (shared cache).
 func New(st *store.Store, cfg config.Config, dec Decider) *Service {
+	shared := a2aclient.NewClients()
 	return NewWithA2A(st, cfg, dec, func(endpoint string) A2AClient {
-		return a2aclient.New(endpoint)
+		return a2aclient.NewShared(endpoint, shared)
 	})
 }
 
