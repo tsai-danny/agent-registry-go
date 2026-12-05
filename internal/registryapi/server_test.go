@@ -60,8 +60,8 @@ func TestRegisterConflict(t *testing.T) {
 func TestRegisterInvalidID(t *testing.T) {
 	h := newTestAPI(t)
 	rec := do(t, h, http.MethodPost, "/agents", map[string]any{"id": "bad id", "endpoints": []string{"http://a"}})
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for invalid id, got %d", rec.Code)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid id, got %d", rec.Code)
 	}
 }
 

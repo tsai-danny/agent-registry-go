@@ -81,6 +81,8 @@ func (s *Service) Search(ctx context.Context, prompt string) (*SearchResult, err
 	desc := make(map[string]string, len(agents))
 	age := make(map[string]int64, len(agents))
 	for _, a := range agents {
+		// Lazy refresh: a query refreshes cards past TTL (PRD §3.4).
+		_, _ = s.st.EnsureFreshCard(ctx, a.ID)
 		snap, ok := s.st.CardSnapshot(a.ID)
 		if !ok {
 			continue
@@ -139,6 +141,8 @@ type InvokeResult struct {
 // Invoke creates a task on the RR-selected endpoint (PRD §4.3). Errors are
 // forwarded as-is; the registry does not switch endpoints or retry.
 func (s *Service) Invoke(ctx context.Context, agentID, prompt, creatorHint string, pushURL string) (*InvokeResult, error) {
+	// invoke_agent goes through the same freshness path (PRD §3.4).
+	_, _ = s.st.EnsureFreshCard(ctx, agentID)
 	endpoint, err := s.st.PickEndpoint(agentID)
 	if err != nil {
 		return nil, err

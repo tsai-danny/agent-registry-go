@@ -34,12 +34,13 @@ func (s *Store) ensureFreshCard(ctx context.Context, id string) (*a2a.AgentCard,
 		return nil, domain.NewError(domain.CodeTaskNotFound, "agent "+id+" not found", false)
 	}
 	age := time.Since(a.LastRefreshedAt)
-	cold := a.Card == nil
+	card := a.Card
+	cold := card == nil
 	stale := age > s.cfg.CardCacheTTL
 	s.mu.Unlock()
 
 	if !cold && !stale {
-		return a.Card, nil
+		return card, nil
 	}
 
 	if cold {
@@ -49,7 +50,15 @@ func (s *Store) ensureFreshCard(ctx context.Context, id string) (*a2a.AgentCard,
 
 	// Warm-but-stale: kick async single-flight refresh, return stale card now.
 	s.kickRefresh(id)
-	return a.Card, nil
+	return card, nil
+}
+
+// EnsureFreshCard refreshes the agent's card if it is past TTL, returning the
+// freshest available card without blocking on the refresh (PRD §3.4,
+// stale-while-revalidate, lazy-only). It is the query-time entry point used by
+// search_agents and invoke_agent.
+func (s *Store) EnsureFreshCard(ctx context.Context, id string) (*a2a.AgentCard, error) {
+	return s.ensureFreshCard(ctx, id)
 }
 
 // CardSnapshot returns freshness metadata for ranking without blocking.

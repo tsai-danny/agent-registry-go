@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -85,7 +86,7 @@ func validIDCharset(id string) bool {
 // synchronously so the cache is warm on return.
 func (s *Store) Register(ctx context.Context, id string, endpoints []string) (*domain.Agent, error) {
 	if !validIDCharset(id) {
-		return nil, domain.NewError(domain.CodeAlreadyExists,
+		return nil, domain.NewError(domain.CodeInvalidAgentID,
 			"agent id must be non-empty and contain only [A-Za-z0-9._-]", false)
 	}
 	s.mu.Lock()
@@ -121,14 +122,14 @@ func (s *Store) alreadyExistsErr(existing *domain.Agent) error {
 	}
 	s.mu.Unlock()
 	msg := "agent id already exists"
+	if n > 0 {
+		msg += fmt.Sprintf(" (existing agent has %d endpoint(s), last refreshed %s)",
+			n, last.UTC().Format(time.RFC3339))
+	}
 	if len(approx) > 0 {
 		msg += "; did you mean one of " + joinComma(approx) + "?"
 	}
-	e := domain.NewError(domain.CodeAlreadyExists, msg, false)
-	// Attach details via message only; counts are surfaced by caller if needed.
-	_ = n
-	_ = last
-	return e
+	return domain.NewError(domain.CodeAlreadyExists, msg, false)
 }
 
 // Get returns a copy snapshot of the agent.

@@ -80,6 +80,9 @@ const (
 	CodeDecisionUnavailable = "decision_unavailable"
 	CodeNoGoodMatch         = "no_good_match"
 	CodeAlreadyExists       = "already_exists"
+	// CodeInvalidAgentID is a registration validation failure (bad charset),
+	// distinct from a conflict (PRD §3.2).
+	CodeInvalidAgentID = "invalid_agent_id"
 )
 
 // Envelope is the uniform error/response shell (PRD §6.1):
