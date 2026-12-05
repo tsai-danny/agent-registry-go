@@ -50,6 +50,10 @@ type Config struct {
 	RegistryAddr string
 	// MCPAddr is the listen address for the MCP streamable HTTP server.
 	MCPAddr string
+	// CallbackBaseURL is the base URL A2A servers push task updates to (e.g.
+	// http://registry:8081). When empty, push is not requested. The full
+	// callback URL is CallbackBaseURL + "/push/" + task_id.
+	CallbackBaseURL string
 }
 
 // fileConfig mirrors Config with JSON tags and string durations so the on-disk
@@ -67,6 +71,7 @@ type fileConfig struct {
 	StaleFailThreshold int    `json:"stale_fail_threshold"`
 	RegistryAddr       string `json:"registry_addr"`
 	MCPAddr            string `json:"mcp_addr"`
+	CallbackBaseURL    string `json:"callback_base_url"`
 }
 
 // Default returns a Config populated with the PRD §12 defaults.
@@ -84,6 +89,7 @@ func Default() Config {
 		StaleFailThreshold: 3,
 		RegistryAddr:       envOr("REGISTRY_ADDR", ":8081"),
 		MCPAddr:            envOr("MCP_ADDR", ":8082"),
+		CallbackBaseURL:    os.Getenv("CALLBACK_BASE_URL"),
 	}
 }
 
@@ -162,6 +168,9 @@ func (fc fileConfig) applyTo(c *Config) {
 	if fc.MCPAddr != "" {
 		c.MCPAddr = fc.MCPAddr
 	}
+	if fc.CallbackBaseURL != "" {
+		c.CallbackBaseURL = fc.CallbackBaseURL
+	}
 }
 
 // applyEnv overlays environment variables (highest precedence).
@@ -210,6 +219,9 @@ func (c *Config) applyEnv() {
 	}
 	if v := os.Getenv("MCP_ADDR"); v != "" {
 		c.MCPAddr = v
+	}
+	if v := os.Getenv("CALLBACK_BASE_URL"); v != "" {
+		c.CallbackBaseURL = v
 	}
 }
 

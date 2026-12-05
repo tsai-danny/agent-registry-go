@@ -65,6 +65,23 @@ func TestRegisterInvalidID(t *testing.T) {
 	}
 }
 
+func TestPushCallbackWakes(t *testing.T) {
+	st := store.New(nil, store.StoreConfig{CardCacheTTL: time.Hour, StaleFailThreshold: 3})
+	h := New(st)
+	ch := st.RegisterWaiter("t1")
+	req := httptest.NewRequest(http.MethodPost, "/push/t1", nil)
+	rec := httptest.NewRecorder()
+	h.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("push: %d", rec.Code)
+	}
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("push callback did not notify")
+	}
+}
+
 func TestDeleteThenGet404(t *testing.T) {
 	h := newTestAPI(t)
 	do(t, h, http.MethodPost, "/agents", map[string]any{"id": "a", "endpoints": []string{"http://a"}})

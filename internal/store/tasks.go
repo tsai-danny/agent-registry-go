@@ -18,6 +18,44 @@ func (s *Store) CreateTask(t *domain.Task) {
 	}
 	t.LastActivityAt = now
 	s.tasks[t.ID] = t
+	s.waiters[t.ID] = make(chan struct{})
+}
+
+// Notify wakes all goroutines holding on a resource read for this task
+// (push callback or a state change). It is an in-process hint only; polling
+// tasks/get remains the source of truth (PRD §5.2, §5.4).
+func (s *Store) Notify(taskID string) {
+	s.mu.Lock()
+	ch, ok := s.waiters[taskID]
+	if ok {
+		delete(s.waiters, taskID)
+		close(ch)
+	}
+	s.mu.Unlock()
+}
+
+// WaitChannel returns a channel that is closed when the task is next notified.
+// It returns nil if no waiter is currently registered.
+func (s *Store) WaitChannel(taskID string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.waiters[taskID]
+}
+
+// RegisterWaiter creates a notify channel for a task and returns it.
+func (s *Store) RegisterWaiter(taskID string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch := make(chan struct{})
+	s.waiters[taskID] = ch
+	return ch
+}
+
+// ClearWaiter removes the notify channel for a task (on hold exit).
+func (s *Store) ClearWaiter(taskID string) {
+	s.mu.Lock()
+	delete(s.waiters, taskID)
+	s.mu.Unlock()
 }
 
 // GetTask returns the task and updates last activity (read/input/cancel).

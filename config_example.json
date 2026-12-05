@@ -12,5 +12,6 @@
   "sysone_model": "",
 
   "registry_addr": ":8081",
-  "mcp_addr": ":8082"
+  "mcp_addr": ":8082",
+  "callback_base_url": ""
 }

@@ -24,7 +24,28 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/agents", s.handleCollection)
 	mux.HandleFunc("/agents/", s.handleItem)
+	mux.HandleFunc("/push/", s.handlePush)
 	return mux
+}
+
+// handlePush receives A2A push notifications (PRD §5.4). The A2A server POSTs
+// the updated task/event here; the registry uses it only as a wake hint and
+// re-polls tasks/get as the source of truth.
+func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, domain.NewError("method_not_allowed", "use POST", false))
+		return
+	}
+	taskID := strings.TrimPrefix(r.URL.Path, "/push/")
+	if taskID == "" {
+		writeErr(w, http.StatusBadRequest, domain.NewError("bad_request", "missing task id", false))
+		return
+	}
+	// Drain the body (the event payload is not trusted; polling is source of
+	// truth) and wake any hold waiting on this task.
+	_ = r.Body.Close()
+	s.st.Notify(taskID)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 type registerReq struct {

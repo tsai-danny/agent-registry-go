@@ -22,9 +22,10 @@ type CardFetcher func(ctx context.Context, endpoint string) (*a2a.AgentCard, err
 type Store struct {
 	mu sync.Mutex
 
-	agents map[string]*domain.Agent
-	tasks  map[string]*domain.Task
-	subs   map[string]*domain.Subscription
+	agents  map[string]*domain.Agent
+	tasks   map[string]*domain.Task
+	subs    map[string]*domain.Subscription
+	waiters map[string]chan struct{}
 
 	// rrCounters is the per-agent round-robin cursor (monotonic; mod len).
 	rrCounters map[string]uint64
@@ -55,6 +56,7 @@ func New(fetcher CardFetcher, cfg StoreConfig) *Store {
 		agents:     make(map[string]*domain.Agent),
 		tasks:      make(map[string]*domain.Task),
 		subs:       make(map[string]*domain.Subscription),
+		waiters:    make(map[string]chan struct{}),
 		rrCounters: make(map[string]uint64),
 		inflight:   make(map[string]*refreshCall),
 		fetcher:    fetcher,

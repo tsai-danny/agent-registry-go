@@ -107,6 +107,7 @@ See [config_example.json](config_example.json).
 | `max_task_lifetime` | `MAX_TASK_LIFETIME` | `3h` | Max task lifetime |
 | `registry_addr` | `REGISTRY_ADDR` | `:8081` | Registration API listen |
 | `mcp_addr` | `MCP_ADDR` | `:8082` | MCP streamable HTTP listen |
+| `callback_base_url` | `CALLBACK_BASE_URL` | — | Base URL A2A servers push to; enables push (URL = base + `/push/{task_id}`) |
 
 Duration fields use Go duration strings in the config file (`"10m"`, `"30s"`, `"3h"`).
 

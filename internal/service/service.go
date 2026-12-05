@@ -154,9 +154,15 @@ func (s *Service) Invoke(ctx context.Context, agentID, prompt, creatorHint strin
 			"endpoint "+endpoint+" was removed from agent "+agentID, false)
 	}
 
+	// Request push only when a callback destination is available. A full URL
+	// may be supplied; otherwise build it from CallbackBaseURL (PRD §5.4).
+	// The task id is needed for the built URL, so it is generated first.
+	taskID := a2aclient.NewTaskID()
 	var push *a2a.PushConfig
 	if pushURL != "" {
 		push = &a2a.PushConfig{URL: pushURL}
+	} else if s.cfg.CallbackBaseURL != "" {
+		push = &a2a.PushConfig{URL: s.cfg.CallbackBaseURL + "/push/" + taskID}
 	}
 
 	cli := s.newAI(endpoint)
@@ -165,7 +171,6 @@ func (s *Service) Invoke(ctx context.Context, agentID, prompt, creatorHint strin
 		return nil, err
 	}
 
-	taskID := a2aclient.NewTaskID()
 	t := &domain.Task{
 		ID:            taskID,
 		AgentID:       agentID,
@@ -179,8 +184,8 @@ func (s *Service) Invoke(ctx context.Context, agentID, prompt, creatorHint strin
 		PushConfig:    push,
 	}
 	s.st.CreateTask(t)
-	if pushURL != "" {
-		s.st.SetSubscription(&domain.Subscription{TaskID: taskID, CallbackURL: pushURL})
+	if push != nil {
+		s.st.SetSubscription(&domain.Subscription{TaskID: taskID, CallbackURL: push.URL})
 	}
 	return &InvokeResult{
 		TaskID:      taskID,
@@ -261,6 +266,8 @@ func (s *Service) ReadResource(ctx context.Context, taskID string) (*domain.Enve
 		pollStep = 10 * time.Millisecond
 	}
 	lastState := t.State
+	notify := s.st.RegisterWaiter(t.ID)
+	defer s.st.ClearWaiter(t.ID)
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -274,6 +281,9 @@ func (s *Service) ReadResource(ctx context.Context, taskID string) (*domain.Enve
 		case <-ctx.Done():
 			return nil, domain.NewError("request_canceled",
 				"resource read canceled: "+ctx.Err().Error(), true)
+		case <-notify:
+			// Push callback woke us: re-poll immediately (source of truth).
+			notify = s.st.RegisterWaiter(t.ID)
 		case <-time.After(step):
 		}
 
