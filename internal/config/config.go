@@ -46,9 +46,7 @@ type Config struct {
 
 	// RegistryAddr is the listen address for the registration REST API.
 	RegistryAddr string
-	// MCPTransport selects "stdio" (default) or "http" for the MCP server.
-	MCPTransport string
-	// MCPAddr is the listen address when MCPTransport is "http".
+	// MCPAddr is the listen address for the MCP streamable HTTP server.
 	MCPAddr string
 }
 
@@ -66,7 +64,6 @@ type fileConfig struct {
 	SysoneModel        string `json:"sysone_model"`
 	StaleFailThreshold int    `json:"stale_fail_threshold"`
 	RegistryAddr       string `json:"registry_addr"`
-	MCPTransport       string `json:"mcp_transport"`
 	MCPAddr            string `json:"mcp_addr"`
 }
 
@@ -84,7 +81,6 @@ func Default() Config {
 		SysoneModel:        os.Getenv("SYSTEMONE_MODEL"),
 		StaleFailThreshold: 3,
 		RegistryAddr:       envOr("REGISTRY_ADDR", ":8081"),
-		MCPTransport:       envOr("MCP_TRANSPORT", "stdio"),
 		MCPAddr:            envOr("MCP_ADDR", ":8082"),
 	}
 }
@@ -157,9 +153,6 @@ func (fc fileConfig) applyTo(c *Config) {
 	if fc.RegistryAddr != "" {
 		c.RegistryAddr = fc.RegistryAddr
 	}
-	if fc.MCPTransport != "" {
-		c.MCPTransport = fc.MCPTransport
-	}
 	if fc.MCPAddr != "" {
 		c.MCPAddr = fc.MCPAddr
 	}
@@ -208,9 +201,6 @@ func (c *Config) applyEnv() {
 	}
 	if v := os.Getenv("REGISTRY_ADDR"); v != "" {
 		c.RegistryAddr = v
-	}
-	if v := os.Getenv("MCP_TRANSPORT"); v != "" {
-		c.MCPTransport = v
 	}
 	if v := os.Getenv("MCP_ADDR"); v != "" {
 		c.MCPAddr = v

@@ -12,6 +12,5 @@
   "sysone_model": "",
 
   "registry_addr": ":8081",
-  "mcp_transport": "stdio",
   "mcp_addr": ":8082"
 }

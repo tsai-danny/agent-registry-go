@@ -6,7 +6,6 @@ setlocal
 
 REM --- 服務位址 ---
 set REGISTRY_ADDR=:8081
-set MCP_TRANSPORT=http
 set MCP_ADDR=:8082
 
 REM --- Local Decision Model (sysone) ---
@@ -26,9 +25,9 @@ REM --- 指定 config 檔 (省略則讀同目錄 config.json) ---
 set CONFIG_FILE=
 
 echo Starting Agent Registry...
-echo   Registration API : %REGISTRY_ADDR%
-echo   MCP (http)       : %MCP_ADDR%
-echo   sysone           : %SYSTEMONE_URL%
+echo   Registration API      : %REGISTRY_ADDR%
+echo   MCP (streamable http) : %MCP_ADDR%
+echo   sysone                : %SYSTEMONE_URL%
 echo.
 
 if "%CONFIG_FILE%"=="" (

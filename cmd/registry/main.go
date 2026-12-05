@@ -73,37 +73,27 @@ func main() {
 		}
 	}()
 
-	// MCP server.
+	// MCP server: streamable HTTP (the only supported transport).
 	mcpSrv := mcpserver.New(svc)
-	switch cfg.MCPTransport {
-	case "http":
-		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-			return mcpSrv.MCPServer()
-		}, nil)
-		httpSrv := &http.Server{
-			Addr:              cfg.MCPAddr,
-			Handler:           handler,
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-		go func() {
-			log.Printf("MCP (http) listening on %s", cfg.MCPAddr)
-			if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("MCP http: %v", err)
-			}
-		}()
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(shutdownCtx)
-	default:
-		log.Printf("MCP (stdio) serving; registry API on %s", cfg.RegistryAddr)
-		if err := mcpSrv.MCPServer().Run(ctx, &mcp.StdioTransport{}); err != nil {
-			log.Printf("MCP stdio: %v", err)
-		}
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return mcpSrv.MCPServer()
+	}, nil)
+	httpSrv := &http.Server{
+		Addr:              cfg.MCPAddr,
+		Handler:           mcpHandler,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
+	go func() {
+		log.Printf("MCP (streamable http) listening on %s; registry API on %s", cfg.MCPAddr, cfg.RegistryAddr)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("MCP http: %v", err)
+		}
+	}()
 
+	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = regSrv.Shutdown(shutdownCtx)
 }
 

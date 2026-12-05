@@ -24,7 +24,6 @@ func TestLoadFile(t *testing.T) {
 	t.Setenv("SEARCH_TOP_K", "")
 	t.Setenv("MAX_BLOCK_TIME", "")
 	t.Setenv("REGISTRY_ADDR", "")
-	t.Setenv("MCP_TRANSPORT", "")
 	t.Setenv("MCP_ADDR", "")
 	t.Setenv("SYSTEMONE_URL", "")
 	dir := t.TempDir()
@@ -32,7 +31,7 @@ func TestLoadFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{
 		"card_cache_ttl":"5m","search_top_k":7,"max_block_time":"1s",
 		"sysone_base_url":"http://x/v1/systemone","registry_addr":":9999",
-		"mcp_transport":"http","mcp_addr":":9998"
+		"mcp_addr":":9998"
 	}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

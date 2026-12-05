@@ -92,8 +92,7 @@ local decision model 的 api key 可為空。範例見 [config_example.json](con
 | `idle_timeout` | `IDLE_TIMEOUT` | `30m` | task 無活動 GC 門檻 |
 | `max_task_lifetime` | `MAX_TASK_LIFETIME` | `3h` | task 最長生命期 |
 | `registry_addr` | `REGISTRY_ADDR` | `:8081` | 註冊 API listen |
-| `mcp_transport` | `MCP_TRANSPORT` | `stdio` | `stdio` 或 `http` |
-| `mcp_addr` | `MCP_ADDR` | `:8082` | MCP http listen |
+| `mcp_addr` | `MCP_ADDR` | `:8082` | MCP streamable HTTP listen |
 
 duration 欄位在 config 檔用 Go duration 字串（`"10m"`、`"30s"`、`"3h"`）。
 
@@ -115,11 +114,11 @@ go vet ./...       # 靜態檢查
 ## 執行
 
 ```bash
-# MCP over stdio（預設）+ 註冊 API
+# MCP (streamable HTTP) + 註冊 API
 go run ./cmd/registry
 
-# MCP over streamable HTTP
-MCP_TRANSPORT=http MCP_ADDR=:8082 go run ./cmd/registry
+# 自訂 listen 位址
+MCP_ADDR=:8082 REGISTRY_ADDR=:8081 go run ./cmd/registry
 
 # 指定 config 檔
 go run ./cmd/registry --config /path/to/config.json
