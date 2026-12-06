@@ -98,13 +98,33 @@ local decision model 的 api key 可為空。範例見 [config_example.json](con
 | `card_cache_ttl` | `CARD_CACHE_TTL` | `10m` | card cache 逾時觸發 async refresh |
 | `stale_fail_threshold` | — | `3` | card refresh 連續失敗達門檻 → `agent_stale` |
 | `max_block_time` | `MAX_BLOCK_TIME` | `30s` | resource read hold 最長時間 |
+| `poll_interval` | `POLL_INTERVAL` | `2s` | hold 期間 poll `tasks/get` 的間距 |
 | `idle_timeout` | `IDLE_TIMEOUT` | `30m` | task 無活動 GC 門檻 |
 | `max_task_lifetime` | `MAX_TASK_LIFETIME` | `3h` | task 最長生命期 |
+| `terminal_retention` | `TERMINAL_RETENTION` | `10m` | terminal task 回收前的保留窗 |
+| `tombstone_ttl` | `TOMBSTONE_TTL` | `24h` | 已刪除 agent 的 tombstone 保留時間 |
+| `search_min_score` | `SEARCH_MIN_SCORE` | `0`（停用） | `search_agents` 的 choice 機率門檻 |
 | `registry_addr` | `REGISTRY_ADDR` | `:8081` | 註冊 API listen |
 | `mcp_addr` | `MCP_ADDR` | `:8082` | MCP streamable HTTP listen |
+| `push_addr` | `PUSH_ADDR` | `:8091` | A2A push callback 專用 listener |
 | `callback_base_url` | `CALLBACK_BASE_URL` | — | A2A server push 的 base URL；設了才啟用 push（URL = base + `/push/{task_id}`） |
 
 duration 欄位在 config 檔用 Go duration 字串（`"10m"`、`"30s"`、`"3h"`）。
+
+---
+
+## 安全與部署
+
+- **必須置於 trust boundary 後方**：註冊 API（`registry_addr`，含 `DELETE /agents/{id}`）與
+  push callback 端點（`/push/{task_id}`）**沒有內建認證**。請把 registry 部署在 trust boundary
+  之後（MCP Gateway、帶認證的 reverse proxy，或僅限內網），切勿把這些 port 直接暴露於不受信任的網路。
+- **Push token**：push callback 以 per-task token（即 task id 本身，放 `A2A-Notification-Token`）驗證來源。
+  task id 為不可枚舉的 UUIDv7，但持有 task id 者仍可偽造 push；影響僅限於「提前 re-poll」，
+  因為 polling `tasks/get` 仍是 source of truth。
+- **Task id 為 capability token**：任何持有 task id 的 client 都能 read/input/cancel（不綁 owner，刻意取捨，見 PRD §7.2）。
+- **Graceful shutdown**：shutdown 視窗（5s）短於 `max_block_time`（30s）；shutdown 時 in-flight 的
+  resource read 會被取消並回 `request_canceled`，這是刻意取捨。
+- SDK 責任邊界與已文件化的實作取捨見 PRD §13。
 
 ---
 

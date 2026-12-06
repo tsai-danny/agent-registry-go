@@ -1,10 +1,14 @@
 {
   "card_cache_ttl": "10m",
   "search_top_k": 3,
+  "search_min_score": 0,
   "sysone_timeout": "30s",
   "max_task_lifetime": "3h",
   "idle_timeout": "30m",
+  "terminal_retention": "10m",
+  "tombstone_ttl": "24h",
   "max_block_time": "30s",
+  "poll_interval": "2s",
   "stale_fail_threshold": 3,
 
   "sysone_base_url": "http://localhost:8080/v1/systemone",
@@ -13,5 +17,6 @@
 
   "registry_addr": ":8081",
   "mcp_addr": ":8082",
+  "push_addr": ":8091",
   "callback_base_url": ""
 }

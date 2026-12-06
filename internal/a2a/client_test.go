@@ -53,6 +53,29 @@ func TestForwardErrGenericPreservesMessage(t *testing.T) {
 	}
 }
 
+// TestForwardErrA2AErrorIsNotRetryable guards PRD §4.3: an A2A-level error must
+// not be collapsed into a retryable endpoint_unavailable.
+func TestForwardErrA2AErrorIsNotRetryable(t *testing.T) {
+	for _, sentinel := range []error{
+		a2a.ErrUnauthenticated,
+		a2a.ErrUnauthorized,
+		a2a.ErrUnsupportedOperation,
+		a2a.ErrVersionNotSupported,
+		a2a.ErrPushNotificationNotSupported,
+		a2a.ErrInvalidAgentResponse,
+		a2a.ErrServerError,
+	} {
+		err := forwardErr("http://x", sentinel)
+		re, ok := err.(*domain.RegistryError)
+		if !ok || re.Code != domain.CodeAgentError || re.Retryable {
+			t.Fatalf("%v: expected non-retryable agent_error, got %v", sentinel, err)
+		}
+		if !contains(re.Message, a2a.ErrorReason(sentinel)) {
+			t.Fatalf("%v: expected the A2A reason in the message, got %q", sentinel, re.Message)
+		}
+	}
+}
+
 func TestNewTaskIDNonEmpty(t *testing.T) {
 	if NewTaskID() == "" || NewTaskID() == NewTaskID() {
 		t.Fatal("task id must be non-empty and unique")

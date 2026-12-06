@@ -29,7 +29,7 @@ func TestCreateAndGetTaskUpdatesActivity(t *testing.T) {
 func TestUpdateTaskState(t *testing.T) {
 	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
 	st.CreateTask(&domain.Task{ID: "t", State: a2a.TaskStateSubmitted})
-	st.UpdateTaskState("t", a2a.TaskStateCompleted, nil, nil)
+	st.UpdateTaskState("t", TaskObservation{State: a2a.TaskStateCompleted})
 	got, _ := st.PeekTask("t")
 	if got.State != a2a.TaskStateCompleted {
 		t.Fatalf("state: %s", got.State)

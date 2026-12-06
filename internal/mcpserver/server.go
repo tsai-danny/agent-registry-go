@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -45,7 +46,10 @@ type searchInput struct {
 type searchOutput struct {
 	Candidates  []service.Candidate `json:"candidates"`
 	NoGoodMatch bool                `json:"no_good_match,omitempty"`
-	Note        string              `json:"note,omitempty"`
+	// StaleAgents lists agents dropped from the pool because their card
+	// refresh kept failing (PRD §3.4); they are reported, not silently lost.
+	StaleAgents []string `json:"stale_agents,omitempty"`
+	Note        string   `json:"note,omitempty"`
 }
 
 type invokeInput struct {
@@ -56,9 +60,14 @@ type invokeInput struct {
 }
 
 type invokeOutput struct {
-	TaskID      string `json:"task_id"`
-	ResourceURI string `json:"resource_uri"`
+	TaskID      string `json:"task_id,omitempty"`
+	ResourceURI string `json:"resource_uri,omitempty"`
 	State       string `json:"state"`
+	// Messages carries the agent's reply when it answered with a Message
+	// instead of a Task (no task id is issued in that case).
+	Messages  any    `json:"messages,omitempty"`
+	IsMessage bool   `json:"is_message,omitempty"`
+	Note      string `json:"note,omitempty"`
 }
 
 type inputInput struct {
@@ -70,11 +79,30 @@ type cancelInput struct {
 	TaskID string `json:"task_id" jsonschema:"The task id to cancel."`
 }
 
+// taskOutput is the uniform tool result shell (PRD §6.1):
+// {task_id, state, message, artifacts, messages, updated_at, error?}.
 type taskOutput struct {
-	TaskID    string `json:"task_id"`
-	State     string `json:"state"`
-	Message   string `json:"message,omitempty"`
-	Artifacts any    `json:"artifacts,omitempty"`
+	TaskID    string            `json:"task_id"`
+	State     string            `json:"state"`
+	Message   string            `json:"message,omitempty"`
+	Artifacts any               `json:"artifacts,omitempty"`
+	Messages  any               `json:"messages,omitempty"`
+	UpdatedAt string            `json:"updated_at,omitempty"`
+	Error     *domain.ErrorInfo `json:"error,omitempty"`
+}
+
+// taskOutputOf builds the uniform shell from a task observation.
+func taskOutputOf(taskID string, t *domain.Task) taskOutput {
+	out := taskOutput{
+		TaskID:    taskID,
+		State:     t.State.String(),
+		Artifacts: t.Artifacts,
+		Messages:  t.Messages,
+	}
+	if !t.StatusUpdatedAt.IsZero() {
+		out.UpdatedAt = t.StatusUpdatedAt.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 func (s *Server) registerTools() {
@@ -89,9 +117,12 @@ func (s *Server) registerTools() {
 		if err != nil {
 			return toolErr(err), searchOutput{}, nil
 		}
-		out := searchOutput{Candidates: res.Candidates, NoGoodMatch: res.NoGoodMatch}
+		out := searchOutput{Candidates: res.Candidates, NoGoodMatch: res.NoGoodMatch, StaleAgents: res.StaleAgents}
 		if res.NoGoodMatch {
 			out.Note = "no suitable agent found; try rephrasing the prompt"
+		}
+		if len(res.StaleAgents) > 0 {
+			out.Note = "some agents were skipped because their card refresh kept failing (stale_agents)"
 		}
 		return nil, out, nil
 	})
@@ -100,6 +131,8 @@ func (s *Server) registerTools() {
 		Name: "invoke_agent",
 		Description: "Submit a task prompt to the chosen agent and create an A2A task. " +
 			"Returns a task id and an MCP resource URI (agent://{task_id}) to poll for state. " +
+			"If the agent answers directly with a message (is_message=true), no task is created " +
+			"and the reply is returned inline. " +
 			"Failures are returned verbatim (endpoint_unavailable etc.); the registry does not " +
 			"switch endpoints or retry — decide whether to try another agent via search_agents.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in invokeInput) (*mcp.CallToolResult, invokeOutput, error) {
@@ -107,7 +140,13 @@ func (s *Server) registerTools() {
 		if err != nil {
 			return toolErr(err), invokeOutput{}, nil
 		}
-		return nil, invokeOutput{TaskID: res.TaskID, ResourceURI: res.ResourceURI, State: res.State.String()}, nil
+		out := invokeOutput{TaskID: res.TaskID, ResourceURI: res.ResourceURI, State: res.State.String()}
+		if res.IsMessage {
+			out.IsMessage = true
+			out.Messages = res.Messages
+			out.Note = "agent replied directly with a message; no task was created"
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -120,7 +159,7 @@ func (s *Server) registerTools() {
 		if err != nil {
 			return toolErr(err), taskOutput{}, nil
 		}
-		return nil, taskOutput{TaskID: in.TaskID, State: t.State.String()}, nil
+		return nil, taskOutputOf(in.TaskID, t), nil
 	})
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
@@ -134,7 +173,7 @@ func (s *Server) registerTools() {
 		if err != nil {
 			return toolErr(err), taskOutput{}, nil
 		}
-		return nil, taskOutput{TaskID: in.TaskID, State: t.State.String()}, nil
+		return nil, taskOutputOf(in.TaskID, t), nil
 	})
 }
 

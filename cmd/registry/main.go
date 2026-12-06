@@ -1,5 +1,6 @@
-// Command registry runs the Agent Registry: an MCP server (stdio or HTTP) for
-// LLM runtimes plus a registration REST API and a background GC loop.
+// Command registry runs the Agent Registry: an MCP server (streamable HTTP),
+// a registration REST API, a separate A2A push callback listener, and a
+// background GC loop.
 package main
 
 import (
@@ -41,9 +42,15 @@ func main() {
 	fetcher := func(ctx context.Context, endpoint string) (*a2a.AgentCard, error) {
 		return resolveCard(ctx, endpoint)
 	}
+	// One A2A connection cache for the whole process: the service uses it for
+	// task traffic, the GC canceller reuses it, and the store evicts entries for
+	// endpoints that disappear.
+	shared := a2aclient.NewClients()
 	st := store.New(fetcher, store.StoreConfig{
 		CardCacheTTL:       cfg.CardCacheTTL,
 		StaleFailThreshold: cfg.StaleFailThreshold,
+		TombstoneTTL:       cfg.TombstoneTTL,
+		EndpointRetired:    shared.Evict,
 	})
 
 	dec, err := decider.New(cfg.SysoneBaseURL, cfg.SysoneAPIKey, cfg.SysoneModel, cfg.SysoneTimeout)
@@ -52,8 +59,10 @@ func main() {
 	}
 	svc := service.New(st, cfg, dec)
 
-	// Background GC.
-	gcRunner := gc.New(st, cancelTask, cfg.MaxTaskLifetime, cfg.IdleTimeout, time.Minute)
+	// Background GC. Terminal tasks are reclaimed after terminal_retention so
+	// their final snapshot stays readable (PRD §4.6). The canceller shares the
+	// service's A2A connection cache instead of re-dialing per task.
+	gcRunner := gc.New(st, gcCanceller(svc.A2AClients()), cfg.MaxTaskLifetime, cfg.IdleTimeout, time.Minute, cfg.TerminalRetention)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -90,17 +99,41 @@ func main() {
 		}
 	}()
 
+	// A2A push callback listener: kept on its own address so the unauthenticated
+	// admin API never serves the (token-verified) callback route (PRD §5.4).
+	pushSrv := &http.Server{
+		Addr:              cfg.PushAddr,
+		Handler:           registryapi.NewPush(st).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		log.Printf("push callback listener listening on %s", cfg.PushAddr)
+		if err := pushSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("push listener: %v", err)
+		}
+	}()
+
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
 	_ = regSrv.Shutdown(shutdownCtx)
+	_ = pushSrv.Shutdown(shutdownCtx)
+	svc.Close()
 }
 
-// cancelTask is the GC best-effort cancel at a task's bound endpoint.
-func cancelTask(ctx context.Context, t *domain.Task) {
-	cli := a2aclient.New(t.BoundEndpoint)
-	_, _ = cli.Cancel(ctx, t.A2ATaskID)
+// gcCanceller is the GC best-effort cancel at a task's bound endpoint, reusing
+// the shared A2A connection cache when one exists.
+func gcCanceller(shared *a2aclient.Clients) gc.Canceller {
+	return func(ctx context.Context, t *domain.Task) {
+		var cli *a2aclient.Client
+		if shared != nil {
+			cli = a2aclient.NewShared(t.BoundEndpoint, shared)
+		} else {
+			cli = a2aclient.New(t.BoundEndpoint)
+		}
+		_, _ = cli.Cancel(ctx, t.A2ATaskID)
+	}
 }
 
 // resolveCard fetches an agent card from an endpoint via the A2A resolver.

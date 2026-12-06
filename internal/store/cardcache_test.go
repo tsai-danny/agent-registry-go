@@ -120,7 +120,12 @@ func TestSingleFlightCoalesces(t *testing.T) {
 	}
 	wg.Wait()
 
-	// All concurrent callers coalesce onto a single background refresh.
+	// All concurrent callers coalesce onto a single background refresh. The
+	// refresh runs asynchronously, so wait for it to land before asserting.
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&calls) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("expected single-flight (1 fetch), got %d", got)
 	}

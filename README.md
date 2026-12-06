@@ -103,13 +103,37 @@ See [config_example.json](config_example.json).
 | `card_cache_ttl` | `CARD_CACHE_TTL` | `10m` | Card cache TTL before async refresh |
 | `stale_fail_threshold` | — | `3` | Consecutive refresh failures → `agent_stale` |
 | `max_block_time` | `MAX_BLOCK_TIME` | `30s` | Max resource read hold |
+| `poll_interval` | `POLL_INTERVAL` | `2s` | `tasks/get` interval while holding a resource read |
 | `idle_timeout` | `IDLE_TIMEOUT` | `30m` | Task idle GC threshold |
 | `max_task_lifetime` | `MAX_TASK_LIFETIME` | `3h` | Max task lifetime |
+| `terminal_retention` | `TERMINAL_RETENTION` | `10m` | How long a terminal task stays readable before GC |
+| `tombstone_ttl` | `TOMBSTONE_TTL` | `24h` | How long a deleted agent's tombstone is kept |
+| `search_min_score` | `SEARCH_MIN_SCORE` | `0` (disabled) | Minimum choice probability for `search_agents` |
 | `registry_addr` | `REGISTRY_ADDR` | `:8081` | Registration API listen |
 | `mcp_addr` | `MCP_ADDR` | `:8082` | MCP streamable HTTP listen |
+| `push_addr` | `PUSH_ADDR` | `:8091` | A2A push callback listener (separate port) |
 | `callback_base_url` | `CALLBACK_BASE_URL` | — | Base URL A2A servers push to; enables push (URL = base + `/push/{task_id}`) |
 
 Duration fields use Go duration strings in the config file (`"10m"`, `"30s"`, `"3h"`).
+
+---
+
+## Security & deployment
+
+- **Trust boundary required**: the registration API (`registry_addr`, including `DELETE /agents/{id}`)
+  and the push callback listener (`push_addr`) have **no built-in authentication**. Deploy the
+  registry behind a trust boundary (MCP Gateway, reverse proxy with auth, or private network only).
+  Never expose these ports directly to untrusted networks.
+- **Push callback listener**: push notifications arrive on a dedicated listener (`push_addr`, default
+  `:8091`) so the internal registration API is not exposed on a publicly reachable port. Each task
+  registers its push config with a per-task random token (`push_token`) as A2A `authentication`
+  credentials; the listener requires `Authorization: Bearer <push_token>` and rejects mismatches with
+  HTTP 401. A push is only an acceleration hint — polling `tasks/get` stays the source of truth.
+- **Task ids are capability tokens**: any client holding a task id may read/input/cancel it (no
+  owner binding, by design — see PRD §7.2).
+- **Graceful shutdown**: the shutdown window (5s) is shorter than `max_block_time` (30s); in-flight
+  resource reads are canceled with `request_canceled` on shutdown. This is intentional.
+- See PRD §13 for the SDK responsibility boundary and documented implementation tradeoffs.
 
 ---
 

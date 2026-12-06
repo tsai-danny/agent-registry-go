@@ -3,6 +3,9 @@
 package domain
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -45,6 +48,10 @@ type Task struct {
 	Messages []*a2a.Message
 	// LastActivityAt is updated on create/read/input/cancel for GC.
 	LastActivityAt time.Time
+	// StatusUpdatedAt is the A2A status timestamp (when the task state last
+	// changed upstream); it backs the envelope's updated_at and the
+	// spurious-wake comparison (PRD §5.2, §5.5). Zero if the server omits it.
+	StatusUpdatedAt time.Time
 	// CreatedAt is the creation time; max-lifetime start.
 	CreatedAt time.Time
 	// PushConfig is the optional push callback URL.
@@ -64,8 +71,14 @@ func (t *Task) Terminal() bool { return t.State.Terminal() }
 
 // Subscription tracks the last seen state for spurious-wake protection.
 type Subscription struct {
-	TaskID           string
-	CallbackURL      string
+	TaskID      string
+	CallbackURL string
+	// PushToken is the per-task crypto-random bearer token handed to the A2A
+	// server via PushConfig.Auth; the callback must echo it (PRD §5.4). Never
+	// logged.
+	PushToken string
+	// LastSeenState and LastSeenUpdateAt are the spurious-wake guard: a hold
+	// only returns when either changed (PRD §5.2).
 	LastSeenState    a2a.TaskState
 	LastSeenUpdateAt time.Time
 }
@@ -83,7 +96,45 @@ const (
 	// CodeInvalidAgentID is a registration validation failure (bad charset),
 	// distinct from a conflict (PRD §3.2).
 	CodeInvalidAgentID = "invalid_agent_id"
+	// CodeAgentNotFound is returned when an agent id does not exist or was
+	// tombstoned; distinct from CodeTaskNotFound (tasks) so REST/MCP callers
+	// are not misled.
+	CodeAgentNotFound = "agent_not_found"
+	// CodeAuthRequired marks an auth-required task snapshot: the registry
+	// cannot handle it and no tool can resolve it (PRD §6.2).
+	CodeAuthRequired = "auth_required"
+	// CodeRequestCanceled marks a client-disconnected hold (PRD §5.2).
+	CodeRequestCanceled = "request_canceled"
+	// CodeInternalError marks an unexpected registry-side failure (PRD §13.3).
+	CodeInternalError = "internal_error"
+	// CodeAgentError marks an A2A-layer error forwarded from the agent that is
+	// neither task_not_found nor not-cancelable (PRD §4.3, §13.3).
+	CodeAgentError = "agent_error"
 )
+
+// KnownCodes is the full set of error codes the registry may emit. It mirrors
+// the PRD §6.3 table plus documented additions; codes_test.go enforces that
+// every emitted code stays listed here (and in the PRD).
+var KnownCodes = map[string]bool{
+	CodeEndpointUnavailable: true,
+	CodeEndpointGone:        true,
+	CodeAgentStale:          true,
+	CodeTaskNotFound:        true,
+	CodeAlreadyTerminal:     true,
+	CodeDecisionUnavailable: true,
+	CodeNoGoodMatch:         true,
+	CodeAlreadyExists:       true,
+	CodeInvalidAgentID:      true,
+	CodeAgentNotFound:       true,
+	CodeAuthRequired:        true,
+	CodeRequestCanceled:     true,
+	CodeInternalError:       true,
+	CodeAgentError:          true,
+	// Transport-level codes used by the registration API and MCP layer.
+	"method_not_allowed": true,
+	"bad_request":        true,
+	"unauthorized":       true,
+}
 
 // Envelope is the uniform error/response shell (PRD §6.1):
 // {state, message, artifacts, messages, updated_at, error?}.
@@ -112,6 +163,25 @@ type RegistryError struct {
 }
 
 func (e *RegistryError) Error() string { return e.Message }
+
+// NewPushToken returns a crypto-random token used to authenticate an A2A push
+// callback for one task (PRD §5.4). It is never logged.
+func NewPushToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// ConstantTimeEqual compares a secret against an untrusted value without
+// leaking length-dependent timing (beyond the length check).
+func ConstantTimeEqual(secret, got string) bool {
+	if secret == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(secret), []byte(got)) == 1
+}
 
 // NewError builds a RegistryError.
 func NewError(code, msg string, retryable bool) *RegistryError {

@@ -29,7 +29,7 @@ go build ./...
 go test ./...
 
 # 單一套件測試 / 指定測試
-go test ./internal/registry/... -run TestName -v
+go test ./internal/registryapi/... -run TestName -v
 
 # 格式與靜態檢查
 gofmt -w .
@@ -105,6 +105,11 @@ flowchart LR
 | `max_task_lifetime` | 3 小時 | PRD §4.6 |
 | `idle_timeout` | 30 分鐘 | PRD §4.6 |
 | `max_block_time` | 30 秒 | PRD §5.3 |
+| `terminal_retention` | 10 分鐘 | PRD §4.6（terminal task 回收保留窗） |
+| `tombstone_ttl` | 24 小時 | PRD §3.3（tombstone 保留時間） |
+| `poll_interval` | 2 秒 | PRD §5.2（hold 期間 poll 間距） |
+| `search_min_score` | 0（停用） | PRD §4.1（choice 機率門檻） |
+| `push_addr` | `:8091` | PRD §5.4（push callback listener） |
 
 ---
 

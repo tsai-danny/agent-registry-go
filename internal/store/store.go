@@ -25,7 +25,7 @@ type Store struct {
 	agents  map[string]*domain.Agent
 	tasks   map[string]*domain.Task
 	subs    map[string]*domain.Subscription
-	waiters map[string]chan struct{}
+	waiters map[string]*waiter
 
 	// rrCounters is the per-agent round-robin cursor (monotonic; mod len).
 	rrCounters map[string]uint64
@@ -42,6 +42,13 @@ type Store struct {
 type StoreConfig struct {
 	CardCacheTTL       time.Duration
 	StaleFailThreshold int
+	// TombstoneTTL is how long a deleted agent's id stays reserved before the
+	// tombstone is dropped (PRD §3.3). Non-positive disables reclamation.
+	TombstoneTTL time.Duration
+	// EndpointRetired, when set, is notified for every endpoint that disappears
+	// (agent delete or endpoint list replacement) so the caller can drop any
+	// cached connection to it.
+	EndpointRetired func(endpoint string)
 }
 
 type refreshCall struct {
@@ -56,7 +63,7 @@ func New(fetcher CardFetcher, cfg StoreConfig) *Store {
 		agents:     make(map[string]*domain.Agent),
 		tasks:      make(map[string]*domain.Task),
 		subs:       make(map[string]*domain.Subscription),
-		waiters:    make(map[string]chan struct{}),
+		waiters:    make(map[string]*waiter),
 		rrCounters: make(map[string]uint64),
 		inflight:   make(map[string]*refreshCall),
 		fetcher:    fetcher,
@@ -164,23 +171,91 @@ func (s *Store) List() []*domain.Agent {
 	return out
 }
 
-// Update replaces an agent's endpoints and refreshes its card (PRD §3.3).
-// Existing tasks keep their bound_endpoint; only new tasks use new endpoints.
+// Update replaces an agent's endpoints and forces a card refresh (PRD §3.3,
+// §3.4). Existing tasks keep their bound_endpoint; only new tasks use new
+// endpoints. The refresh bypasses the cache TTL and waits synchronously; a
+// failure is reported as endpoint_unavailable (retryable) so the caller can
+// correct the endpoint list with another update.
 func (s *Store) Update(ctx context.Context, id string, endpoints []string) (*domain.Agent, error) {
 	s.mu.Lock()
 	a, ok := s.agents[id]
 	if !ok || !a.Active() {
 		s.mu.Unlock()
-		return nil, domain.NewError(domain.CodeTaskNotFound, "agent "+id+" not found", false)
+		return nil, domain.NewError(domain.CodeAgentNotFound, "agent "+id+" not found", false)
 	}
+	old := a.Endpoints
 	a.Endpoints = append([]string(nil), endpoints...)
+	s.retireEndpointsLocked(old, a.Endpoints)
 	s.mu.Unlock()
 
-	_, _ = s.ensureFreshCard(ctx, id)
+	if _, err := s.forceRefresh(ctx, id); err != nil {
+		s.mu.Lock()
+		cp := *a
+		s.mu.Unlock()
+		// Endpoints are already overwritten; surface the refresh failure rather
+		// than pretending the update succeeded.
+		return &cp, err
+	}
 	s.mu.Lock()
 	cp := *a
 	s.mu.Unlock()
 	return &cp, nil
+}
+
+// retireEndpointsLocked notifies the caller about endpoints that disappeared.
+// Caller must hold s.mu.
+func (s *Store) retireEndpointsLocked(old, cur []string) {
+	if s.cfg.EndpointRetired == nil {
+		return
+	}
+	for _, e := range old {
+		found := false
+		for _, c := range cur {
+			if c == e {
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.cfg.EndpointRetired(e)
+		}
+	}
+}
+
+// ReapTombstones drops tombstones older than TombstoneTTL (PRD §3.3) and
+// returns how many were removed. The id becomes reusable afterwards.
+func (s *Store) ReapTombstones(now time.Time) int {
+	if s.cfg.TombstoneTTL <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for id, a := range s.agents {
+		if a.Active() || a.DeletedAt.IsZero() {
+			continue
+		}
+		if now.Sub(a.DeletedAt) <= s.cfg.TombstoneTTL {
+			continue
+		}
+		delete(s.agents, id)
+		delete(s.rrCounters, id)
+		n++
+	}
+	return n
+}
+
+// Tombstones returns the ids currently tombstoned with their deletion time.
+func (s *Store) Tombstones() map[string]time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]time.Time)
+	for id, a := range s.agents {
+		if !a.Active() && !a.DeletedAt.IsZero() {
+			out[id] = a.DeletedAt
+		}
+	}
+	return out
 }
 
 // Delete tombstones an agent (PRD §3.2): the id is retained and refused for
@@ -190,9 +265,13 @@ func (s *Store) Delete(id string) error {
 	defer s.mu.Unlock()
 	a, ok := s.agents[id]
 	if !ok || !a.Active() {
-		return domain.NewError(domain.CodeTaskNotFound, "agent "+id+" not found", false)
+		return domain.NewError(domain.CodeAgentNotFound, "agent "+id+" not found", false)
 	}
 	a.DeletedAt = time.Now()
+	s.retireEndpointsLocked(a.Endpoints, nil)
+	// Reclaim the round-robin cursor; the id is tombstoned and can never be
+	// reused, so the counter would leak otherwise.
+	delete(s.rrCounters, id)
 	return nil
 }
 
@@ -203,7 +282,7 @@ func (s *Store) PickEndpoint(id string) (string, error) {
 	defer s.mu.Unlock()
 	a, ok := s.agents[id]
 	if !ok || !a.Active() {
-		return "", domain.NewError(domain.CodeTaskNotFound, "agent "+id+" not found", false)
+		return "", domain.NewError(domain.CodeAgentNotFound, "agent "+id+" not found", false)
 	}
 	if len(a.Endpoints) == 0 {
 		return "", domain.NewError(domain.CodeEndpointUnavailable, "agent "+id+" has no endpoints", true)
@@ -213,20 +292,41 @@ func (s *Store) PickEndpoint(id string) (string, error) {
 	return a.Endpoints[int(n%uint64(len(a.Endpoints)))], nil
 }
 
-// EndpointStillValid reports whether endpoint is still in the agent's list.
-func (s *Store) EndpointStillValid(agentID, endpoint string) bool {
+// EndpointCheck is the three-state result of validating a bound endpoint
+// (PRD §3.3, §6.3): the caller must distinguish "agent is gone" from
+// "endpoint was removed" so the error code is not misclassified.
+type EndpointCheck int
+
+const (
+	// EndpointOK: the agent is active and the endpoint is in its list.
+	EndpointOK EndpointCheck = iota
+	// EndpointRemoved: the agent is active but the endpoint was removed.
+	EndpointRemoved
+	// AgentGone: the agent was deleted (tombstoned) or never existed.
+	AgentGone
+)
+
+// CheckEndpoint validates endpoint against the agent's current endpoint list.
+func (s *Store) CheckEndpoint(agentID, endpoint string) EndpointCheck {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.agents[agentID]
 	if !ok || !a.Active() {
-		return false
+		return AgentGone
 	}
 	for _, e := range a.Endpoints {
 		if e == endpoint {
-			return true
+			return EndpointOK
 		}
 	}
-	return false
+	return EndpointRemoved
+}
+
+// EndpointStillValid reports whether endpoint is still in the agent's list.
+// Note: returns false for both "agent gone" and "endpoint removed"; prefer
+// CheckEndpoint when the distinction matters for error classification.
+func (s *Store) EndpointStillValid(agentID, endpoint string) bool {
+	return s.CheckEndpoint(agentID, endpoint) == EndpointOK
 }
 
 func equalFold(a, b string) bool {

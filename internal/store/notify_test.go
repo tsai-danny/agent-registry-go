@@ -40,9 +40,6 @@ func TestDeleteTaskClosesWaiter(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("DeleteTask did not close the waiter")
 	}
-	if w := st.WaitChannel("t"); w != nil {
-		t.Fatal("waiter should be removed after delete")
-	}
 }
 
 func TestRegisterWaiterClosesOld(t *testing.T) {
@@ -61,9 +58,29 @@ func TestRegisterWaiterClosesOld(t *testing.T) {
 func TestClearWaiter(t *testing.T) {
 	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
 	st.CreateTask(&domain.Task{ID: "t"})
-	_ = st.RegisterWaiter("t")
-	st.ClearWaiter("t")
-	if ch := st.WaitChannel("t"); ch != nil {
-		t.Fatal("waiter should be cleared")
+	ch := st.RegisterWaiter("t")
+	st.ClearWaiter("t", ch)
+	st.Notify("t")
+	select {
+	case <-ch:
+		t.Fatal("cleared waiter must not be woken")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// TestClearWaiterDoesNotStealNewerSlot guards the identity check: a hold that
+// lost its slot to a newer hold must not clear the newer one on exit.
+func TestClearWaiterDoesNotStealNewerSlot(t *testing.T) {
+	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
+	st.CreateTask(&domain.Task{ID: "t"})
+	old := st.RegisterWaiter("t")
+	current := st.RegisterWaiter("t")
+	st.ClearWaiter("t", old)
+	st.Notify("t")
+	select {
+	case <-current:
+		// the newer waiter still receives the notify
+	case <-time.After(time.Second):
+		t.Fatal("ClearWaiter with a stale channel removed the newer waiter")
 	}
 }

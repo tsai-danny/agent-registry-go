@@ -81,6 +81,8 @@ flowchart LR
 - 單 endpoint 為單點，建立 task 失敗回 `endpoint_unavailable` + `retryable`。
 - `update_agent` 刷新 card 並覆寫 endpoint 列表；既有 task 仍尊重原 `bound_endpoint`，新 task 才用新 endpoint。
 - endpoint 被移除時，對仍 bound 的 task 回 `endpoint_gone`（或保留舊 endpoint 直到該 task terminal）。
+- **tombstone 有 TTL**（configable `tombstone_ttl`，default 24 小時）：超過後清除，避免已刪 agent 的 ID 永久佔用；
+  TTL 之後 ID reuse 的風險（§3.2）由部署方自行拿捏。清除 tombstone 同時清掉該 agent 的 RR cursor。
 
 ### 3.4 Card Cache TTL
 
@@ -90,6 +92,12 @@ flowchart LR
 - per-ID single-flight，避免 thundering herd。
 - choice 結果附 `card_age`；超過 2×TTL 的候選降權或排除。
 - refresh 失敗記 `stale=true` + `refresh_fail_count`，達門檻 → 從候選移除並回 `agent_stale`。
+  `search_agents` 必須把被移除的 agent 以 `stale_agents` 如實列出（不靜默丟棄）；
+  `invoke_agent` 對 stale agent 直接回 `agent_stale` + `retryable`，不建立 task。
+- **card refresh 依 endpoint 順序逐一嘗試**（endpoints 同質可互換，§3.3）；全部失敗才算一次 refresh 失敗。
+  此為 card 取回的容錯，與 §4.3「task 建立不換 endpoint、不重試」無關。
+- `update_agent` 覆寫 endpoint 列表後**強制刷新 card**（無視 TTL，同步等待），失敗回
+  `endpoint_unavailable` + `retryable`（endpoint 已覆寫，呼叫端可再 `update_agent` 修正）。
 
 ### 3.5 Card Cache 持久化
 
@@ -107,6 +115,10 @@ flowchart LR
 - choice 設定：`Instructions: Which agent should handle this?`；`Options: [{key: agent id, Description: agent card 的 desc 與 skills}, ...]`。
 - 回傳 **top-k candidates**（configable，**default 3**），**有序列表（index 0 最佳）**，可選帶 `card_age`；**不暴露 confidence**。
 - 候選數 < k 或低於內部門檻 → 回 `no_good_match` / 空 candidates，不硬湊 k 個。
+- **門檻語意**：decision 回傳的機率一律過濾 —— 機率 <= 0 的選項永遠排除（模型未給支持訊號）；
+  低於 `search_min_score`（configable，default 0 = 不啟用）的選項同樣排除。
+  過濾後才截 top-k（先過濾再截斷，避免把 2×TTL 外／零機率的選項補進 top-k）。
+- decision 回傳的 key 若不是已註冊 agent，一律丟棄（不列入 candidates）。
 - decision model 過載/不可用 → 回 `decision_unavailable` + `retryable`。
 - 由呼叫端 LLM 自行判斷回傳的 agent id 與 desc 是否合用。
 - 提供 mock sysone fixture 供 deterministic 測試。
@@ -143,6 +155,11 @@ flowchart LR
 - 建立 A2A client 連線該 id 指向的 endpoint（RR 在此刻選 endpoint），提交任務生成 task。
 - 回傳 MCP resource template（base on task id）。
 - 失敗時**直接如實回傳錯誤**（原樣轉發 A2A / transport error），registry **不多事**：不自動切 endpoint、不自動重試、不硬湊替代 choice。
+- **錯誤不得被 collapse**：只有「連不上／transport 失敗」才歸 `endpoint_unavailable` + `retryable=true`。
+  A2A 層 error 依語意對應（見 §6.3、§13.3）：`TaskNotFound`→`task_not_found`、`TaskNotCancelable`→`already_terminal`、
+  `Unauthenticated`/`Unauthorized`/`UnsupportedOperation`/`VersionNotSupported`/`ExtensionSupportRequired`/
+  `PushNotificationNotSupported`/`InvalidAgentResponse` 等**不得**標成 retryable 的
+  `endpoint_unavailable`；自訂 `error_code` 帶原 A2A code，`message` 帶原訊息。
 - 錯誤 envelope 帶 `error_code`（如 `endpoint_unavailable`）+ `retryable`，由呼叫端 LLM 自行判斷後續（可再呼叫 `search_agents` 換 choice）。
 - task record 存 `bound_endpoint`，RR 不再參與後續路由。
 
@@ -151,6 +168,9 @@ flowchart LR
 - desc 標註：當 task state 為 `input-required` 時，按其 message 提供（傳入）指示與 task id，轉送給對應 A2A task 回覆其 input-required。
 - 路由回 `bound_endpoint`。
 - task id 與 MCP session 無綁定（stateless），**不驗證 owner**；**接受任意 client 可操作任意 task**（見 §7.2）。
+- **不得捏造 state**：agent 以 Message（非 Task）回應 input 時，registry **不**回 `working` 等推測值；
+  保留 store 中最後觀測到的 state（下次 read 的 poll 會帶回真實 state），並以 `is_message=true` + 內嵌 message
+  如實回報（與 §13.4 的 message-only 取捨一致）。
 
 ### 4.5 `cancel_task`
 
@@ -166,6 +186,10 @@ flowchart LR
 - **實作 idle-timeout GC**：每個 task 有 `last_activity_at`（建立、每次 read / input_prompt / cancel 路由時更新）。
 - 單一 task **最長生命期 3 小時**（configable `max_task_lifetime`，default 3h）；超過即強制終止（best-effort A2A cancel）並標 `expired`。
 - **idle-timeout**（configable `idle_timeout`，default 30 分鐘）：無活動超過門檻 → 同上 GC。
+- **terminal task 回收**：已 terminal（completed/failed/canceled/rejected）的 task 不再被 GC cancel，但**仍須回收**，
+  否則 task／subscription／waiter 永久洩漏。terminal 後保留 `terminal_retention`（configable，default 10 分鐘，
+  自 `last_activity_at` 起算）讓呼叫端仍能 read 到最終 snapshot；超過即從記憶體移除（含 subscription），
+  後續 read 回 `task_not_found`。
 - GC 為背景資源回收，非主動 cancel；正常流程仍由 LLM 自行 `cancel_task`。
 - 被 GC 的 task，後續 read 回 `task_not_found`。
 
@@ -187,8 +211,15 @@ flowchart LR
 - 每個 read 為一個 in-flight request，由 runtime 的單一等待驅動。
 - **bounded wait**：hold 最長 30 秒（見 §5.3）後回 still-working snapshot，讓 runtime 決定再 read（避免單一請求無限 hold）。
 - **notify 來源**：以 polling `tasks/get` 為 source of truth，A2A push 當加速 hint（NAT/反代下 push 脆弱）。
-- hold 迴圈比對 `last_seen state + updated_at`，未變續等（防 spurious wake）。
+- **poll 間距**：configable `poll_interval`（default 2 秒）；hold 期間每次喚醒（timer 或 push hint）才 poll 一次，
+  避免 hold 對 endpoint 造成 request storm。hold 進入時先 poll 一次取得最新 snapshot。
+- **transient poll 錯誤**：poll 失敗（endpoint 暫時不可用）不立即中斷 hold；記錄後於剩餘 block 時間內續 poll，
+  直到 deadline 回最後已知 snapshot（其 `error` 欄帶最後一次 poll 錯誤）。若 agent 被刪除／endpoint 被移除
+  （`task_not_found`／`endpoint_gone`，非 retryable）則立即回錯。
+- hold 迴圈比對 `last_seen (state, updated_at)`，兩者皆未變續等（防 spurious wake）。
 - hold 必 listen `request.Context().Done()`，client 斷線時取消 hold。
+- **unknown state**：A2A 回傳非預期的 state 字串時，registry 不回空 state，而以 `internal_error`
+  （retryable=false）如實回報該值，避免呼叫端把空字串誤判為可繼續等待。
 
 ### 5.3 Max Block 時間
 
@@ -198,6 +229,12 @@ flowchart LR
 
 - **實作 push notification callback**：task 建立時可註冊 callback URL；A2A push（`tasks/pushNotificationConfig`）設定為加速 hint。
 - **source of truth 仍為 polling `tasks/get`**；push 只用來即時喚醒 hold（notify），NAT/反代下 push 失敗不影響正確性（fallback 到 polling + max block 逾時回 snapshot）。
+- **push 驗證**：registry 對每個 task 產生一把 crypto-random 回呼 token，經 A2A 標準
+  `PushNotificationConfig.authentication`（scheme `Bearer`、credentials = 該 token）交給 agent；
+  agent 回呼時自帶 `Authorization: Bearer <token>`，registry 以 constant-time compare 核對該 task 的 token，
+  不符 → `401`。**不使用非標準自訂 header**（A2A spec 未定義，agent 不會送出，驗證永遠失敗）。
+- **push listener 與 admin API 分流**：回呼端點（`POST /push/{task_id}`）綁在獨立 listener（configable `push_addr`），
+  不掛在無認證的 admin listener 上；admin 端點仍依 §13.4 假設內網可信。
 
 ### 5.5 URI / MIME / Schema
 
@@ -233,6 +270,8 @@ flowchart LR
 | `decision_unavailable` | decision model 503/載入中/契约錯誤 | 503→✓；400/501→✗ |
 | `no_good_match` | choice 無合適候選 | ✓（換 prompt） |
 | `already_exists` | 註冊 ID 衝突 | ✗ |
+
+> 表外補充碼（`agent_not_found`、`auth_required`、`request_canceled`、`invalid_agent_id` 及傳輸層碼）見 §13.3。
 
 ---
 
@@ -330,6 +369,7 @@ stateDiagram-v2
 |------|------|------|
 | `task_id` | string | 對應 task |
 | `callback_url` | string? | push callback（可選） |
+| `push_token` | string? | per-task crypto-random 回呼 token（§5.4），不落日誌 |
 | `last_seen_state` | A2AState | 防 spurious wake |
 | `last_seen_updated_at` | time | 防 spurious wake |
 
@@ -359,7 +399,53 @@ stateDiagram-v2
 |------|------|------|
 | `card_cache_ttl` | 10 分鐘 | card cache 逾時觸發 async refresh |
 | `search_top_k` | 3 | `search_agents` 回傳候選數 |
+| `search_min_score` | 0（停用） | choice 機率低於此門檻的候選一律排除（§4.1） |
 | `sysone_timeout` | 30 秒 | sysone client timeout |
 | `max_task_lifetime` | 3 小時 | 單一 task 最長生命期 |
 | `idle_timeout` | 30 分鐘 | task 無活動 GC 門檻 |
+| `terminal_retention` | 10 分鐘 | terminal task 的回收保留窗（§4.6） |
+| `tombstone_ttl` | 24 小時 | agent tombstone 保留時間（§3.3） |
 | `max_block_time` | 30 秒 | resource read hold 最長時間 |
+| `poll_interval` | 2 秒 | hold 期間對 endpoint 的 poll 間距（§5.2） |
+| `push_addr` | `:8091` | push callback listener（§5.4） |
+
+---
+
+## 13. SDK 責任邊界與實作註記
+
+本系統組裝自既有協議 SDK（a2a-go、modelcontextprotocol/go-sdk、sysone）。
+為避免 review/實作時把 SDK 已處理的事再包一層、或漏掉自負的責任，明確切分：
+
+### 13.1 SDK 保證（registry 不重做）
+
+- **A2A transport**：JSON-RPC 連線、request/response 匹配、task 模型型別（a2a-go `a2aclient`）。
+- **Agent card 解析**：`agentcard.Resolver`（registry 只負責 cache 與 TTL 語意）。
+- **MCP 協定層**：tool/resource schema 序列化、streamable HTTP transport、session 管理（go-sdk）。
+- **sysone 請求組裝**：Step Builder、wire 格式、`APIError` 分類（`IsLoading`/`IsContract`）。
+
+### 13.2 Registry 自負（SDK 不處理，改動時必須自行驗證）
+
+- **Task 生命週期**：in-memory task map、GC（lifetime/idle）、重啟語意（§4.6、§7.1）。
+- **`bound_endpoint` 綁定與 tombstone**：endpoint 移除/agent 刪除的錯誤分類（§3.2–3.3）。
+- **Bounded hold + polling**：hold 迴圈、spurious-wake 防護、notify channel 生命週期（§5.2–5.4）。
+- **錯誤契約**：所有 error code 必列於 §6.3 表（含 §13.3 補充碼）；`domain.KnownCodes` 為程式碼側的單一事實來源，有測試強制。
+- **時間語意**：envelope `updated_at` 為 A2A status timestamp（上游狀態最後變更時間），**不因 registry read 前移**；GC 用 `last_activity_at` 與之分離。
+
+### 13.3 錯誤碼補充（§6.3 表之外，已文件化）
+
+| error_code | 意義 | retryable |
+|------------|------|-----------|
+| `agent_not_found` | agent 不存在或已 tombstone（REST/MCP 層） | ✗ |
+| `agent_error` | agent 回 A2A 層錯誤（非 `task_not_found`／`not_cancelable`）；`message` 帶原 A2A code 與訊息（§4.3） | ✗ |
+| `auth_required` | `auth-required` task snapshot 的錯誤標記（§6.2） | ✗ |
+| `request_canceled` | resource read hold 因 client 斷線取消（§5.2） | ✓ |
+| `invalid_agent_id` | 註冊 ID charset 驗證失敗（§3.2） | ✗ |
+| `internal_error` / `bad_request` / `method_not_allowed` / `unauthorized` | 註冊 API / MCP 傳輸層錯誤 | 見各 handler |
+
+### 13.4 其他實作取捨（文件化）
+
+- **Message-only 回應**：agent 直接回 Message（非 Task）時，`invoke_agent` 回 `is_message=true` 與內嵌訊息，**不建立 task record**（避免無法 read 的殭屍 task）。`input_prompt` 遇 Message 回應同樣回 `is_message=true`，但**保留** task 最後觀測 state，不捏造 `working`（§4.4）。
+- **Push 驗證**：per-task crypto-random token 經 A2A 標準 `PushNotificationConfig.authentication`（Bearer）交付，回呼時以 `Authorization` header + constant-time compare 核對（§5.4）。token 不落日誌；洩漏僅讓攻擊者提前 kick 一次 re-poll（polling 仍為 source of truth）。
+- **Push listener 分流**：`/push/{task_id}` 綁在獨立 `push_addr` listener，與無認證 admin API 分開（§5.4）；admin API 仍假設內網可信。
+- **Shutdown**：graceful shutdown 視窗（5s）短於 `max_block_time`（30s）；shutdown 時 in-flight hold 被取消回 `request_canceled`，為刻意取捨。
+- **註冊 API 無認證**：registration API 無內建認證，**必須部署於 trust boundary 後**（MCP Gateway / 內網），見 README。

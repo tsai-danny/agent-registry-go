@@ -42,6 +42,10 @@ func TestDecideRanksByProbability(t *testing.T) {
 	if len(ranked) != 3 || ranked[0].AgentID != "b" || ranked[1].AgentID != "a" || ranked[2].AgentID != "c" {
 		t.Fatalf("bad ranking: %+v", ranked)
 	}
+	// The probability is carried for the registry-side threshold (PRD §4.1).
+	if ranked[0].Score != 0.7 || ranked[1].Score != 0.2 {
+		t.Fatalf("expected scores to be carried, got %+v", ranked)
+	}
 }
 
 func TestDecide503Retryable(t *testing.T) {

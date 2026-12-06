@@ -18,7 +18,13 @@ func (s *Store) CreateTask(t *domain.Task) {
 	}
 	t.LastActivityAt = now
 	s.tasks[t.ID] = t
-	s.waiters[t.ID] = make(chan struct{})
+	s.waiters[t.ID] = &waiter{ch: make(chan struct{})}
+}
+
+// waiter is one in-flight resource read's notify slot. The channel identifies
+// the owner so a hold can only clear its own slot (PRD §5.2).
+type waiter struct {
+	ch chan struct{}
 }
 
 // Notify wakes all goroutines holding on a resource read for this task
@@ -26,20 +32,12 @@ func (s *Store) CreateTask(t *domain.Task) {
 // tasks/get remains the source of truth (PRD §5.2, §5.4).
 func (s *Store) Notify(taskID string) {
 	s.mu.Lock()
-	ch, ok := s.waiters[taskID]
+	w, ok := s.waiters[taskID]
 	if ok {
 		delete(s.waiters, taskID)
-		close(ch)
+		close(w.ch)
 	}
 	s.mu.Unlock()
-}
-
-// WaitChannel returns a channel that is closed when the task is next notified.
-// It returns nil if no waiter is currently registered.
-func (s *Store) WaitChannel(taskID string) <-chan struct{} {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.waiters[taskID]
 }
 
 // RegisterWaiter creates a notify channel for a task and returns it. If a
@@ -48,17 +46,21 @@ func (s *Store) RegisterWaiter(taskID string) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old, ok := s.waiters[taskID]; ok {
-		close(old)
+		close(old.ch)
 	}
-	ch := make(chan struct{})
-	s.waiters[taskID] = ch
-	return ch
+	w := &waiter{ch: make(chan struct{})}
+	s.waiters[taskID] = w
+	return w.ch
 }
 
-// ClearWaiter removes the notify channel for a task (on hold exit).
-func (s *Store) ClearWaiter(taskID string) {
+// ClearWaiter removes the notify channel for a task (on hold exit). It only
+// clears the slot when ch is still the registered one, so a hold that lost its
+// slot to a newer hold cannot steal it back.
+func (s *Store) ClearWaiter(taskID string, ch <-chan struct{}) {
 	s.mu.Lock()
-	delete(s.waiters, taskID)
+	if w, ok := s.waiters[taskID]; ok && w.ch == ch {
+		delete(s.waiters, taskID)
+	}
 	s.mu.Unlock()
 }
 
@@ -87,20 +89,37 @@ func (s *Store) PeekTask(id string) (*domain.Task, bool) {
 	return &cp, true
 }
 
+// TaskObservation is a fresh A2A observation of a task. It is the single
+// input shape for state mutation: all writes to State/Artifacts/Messages/
+// StatusUpdatedAt go through UpdateTaskState(TaskObservation{...}), so the
+// time semantics (PRD §5.2, §5.5) cannot drift per call site.
+type TaskObservation struct {
+	State     a2a.TaskState
+	Artifacts []*a2a.Artifact
+	Messages  []*a2a.Message
+	// StatusUpdatedAt is the A2A status timestamp (zero when the server
+	// omits it). It backs the envelope's updated_at and is kept separate
+	// from LastActivityAt so registry reads never move it forward.
+	StatusUpdatedAt time.Time
+}
+
 // UpdateTaskState applies a fresh A2A observation to the task.
-func (s *Store) UpdateTaskState(id string, state a2a.TaskState, artifacts []*a2a.Artifact, msgs []*a2a.Message) {
+func (s *Store) UpdateTaskState(id string, obs TaskObservation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tasks[id]
 	if !ok {
 		return
 	}
-	t.State = state
-	if artifacts != nil {
-		t.Artifacts = artifacts
+	t.State = obs.State
+	if obs.Artifacts != nil {
+		t.Artifacts = obs.Artifacts
 	}
-	if msgs != nil {
-		t.Messages = msgs
+	if obs.Messages != nil {
+		t.Messages = obs.Messages
+	}
+	if !obs.StatusUpdatedAt.IsZero() {
+		t.StatusUpdatedAt = obs.StatusUpdatedAt
 	}
 	t.LastActivityAt = time.Now()
 }
@@ -119,8 +138,8 @@ func (s *Store) DeleteTask(id string) {
 	s.mu.Lock()
 	delete(s.tasks, id)
 	delete(s.subs, id)
-	if ch, ok := s.waiters[id]; ok {
-		close(ch)
+	if w, ok := s.waiters[id]; ok {
+		close(w.ch)
 		delete(s.waiters, id)
 	}
 	s.mu.Unlock()

@@ -8,6 +8,7 @@ package sysone
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sort"
 	"time"
 
@@ -19,6 +20,9 @@ import (
 // Candidate is one ranked search result.
 type Candidate struct {
 	AgentID string
+	// Score is the decision-model probability. It is used only for the
+	// registry-side threshold (PRD §4.1) and is never exposed to callers.
+	Score float64
 	// CardAge is optional freshness hint; zero if unknown.
 	CardAgeMS int64
 }
@@ -34,13 +38,18 @@ type Client struct {
 	cli *sysone.Client
 }
 
-// New wraps a sysone client. timeout is applied to the underlying HTTP client.
+// New wraps a sysone client. timeout is applied to the underlying HTTP client
+// (PRD §12 sysone_timeout); a non-positive value keeps the sysone default.
 func New(baseURL, apiKey, model string, timeout time.Duration) (*Client, error) {
-	c, err := sysone.NewClient(sysone.Config{
+	cfg := sysone.Config{
 		BaseURL: baseURL,
 		APIKey:  apiKey,
 		Model:   model,
-	})
+	}
+	if timeout > 0 {
+		cfg.HTTPClient = &http.Client{Timeout: timeout}
+	}
+	c, err := sysone.NewClient(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +100,7 @@ func (c *Client) Decide(ctx context.Context, prompt string, opts []Option) ([]Ca
 
 	out := make([]Candidate, len(ranked))
 	for i, r := range ranked {
-		out[i] = Candidate{AgentID: r.key}
+		out[i] = Candidate{AgentID: r.key, Score: r.p}
 	}
 	return out, nil
 }

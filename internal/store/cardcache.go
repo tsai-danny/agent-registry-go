@@ -30,7 +30,7 @@ func (s *Store) ensureFreshCard(ctx context.Context, id string) (*a2a.AgentCard,
 	a, ok := s.agents[id]
 	if !ok || !a.Active() {
 		s.mu.Unlock()
-		return nil, domain.NewError(domain.CodeTaskNotFound, "agent "+id+" not found", false)
+		return nil, domain.NewError(domain.CodeAgentNotFound, "agent "+id+" not found", false)
 	}
 	age := time.Since(a.LastRefreshedAt)
 	card := a.Card
@@ -72,6 +72,27 @@ func (s *Store) KickRefresh(id string) {
 // search_agents and invoke_agent.
 func (s *Store) EnsureFreshCard(ctx context.Context, id string) (*a2a.AgentCard, error) {
 	return s.ensureFreshCard(ctx, id)
+}
+
+// forceRefresh refreshes the card synchronously regardless of TTL (PRD §3.4:
+// update_agent must not keep a stale card behind a new endpoint list). A
+// failure is reported as endpoint_unavailable + retryable.
+func (s *Store) forceRefresh(ctx context.Context, id string) (*a2a.AgentCard, error) {
+	card, err := s.refreshSync(ctx, id)
+	if err != nil {
+		return nil, domain.NewError(domain.CodeEndpointUnavailable,
+			"agent "+id+" card refresh failed after endpoint update: "+err.Error(), true)
+	}
+	return card, nil
+}
+
+// MarkStale forces the stale flag (test helper for the stale-agent paths).
+func (s *Store) MarkStale(id string) {
+	s.mu.Lock()
+	if a, ok := s.agents[id]; ok {
+		a.Stale = true
+	}
+	s.mu.Unlock()
 }
 
 // CardSnapshot returns freshness metadata for ranking without blocking.
@@ -152,9 +173,25 @@ func (s *Store) runRefresh(id string, call *refreshCall) {
 		return
 	}
 
-	// Refresh against the first endpoint (cards are homogeneous per §3.3).
+	// Try endpoints in order; they are homogeneous and interchangeable
+	// (PRD §3.3). Only when all fail does this count as one refresh failure.
+	// This is card-fetch tolerance and is unrelated to §4.3 (task creation
+	// never switches endpoints or retries).
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	card, err := s.fetcher(ctx, endpoints[0])
+	var card *a2a.AgentCard
+	var err error
+	for i, ep := range endpoints {
+		card, err = s.fetcher(ctx, ep)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			break // no time left to try further endpoints
+		}
+		if i == len(endpoints)-1 {
+			break
+		}
+	}
 	cancel()
 
 	s.mu.Lock()

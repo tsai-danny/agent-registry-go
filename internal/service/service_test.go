@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -83,7 +82,7 @@ func newTestService(t *testing.T, ai A2AFactory, ranked []decider.Candidate) *Se
 
 func TestSearchOrdered(t *testing.T) {
 	svc := newTestService(t, func(e string) A2AClient { return &fakeAI{endpoint: e} },
-		[]decider.Candidate{{AgentID: "agent-1"}})
+		[]decider.Candidate{{AgentID: "agent-1", Score: 0.9}})
 	res, err := svc.Search(context.Background(), "do something")
 	if err != nil {
 		t.Fatal(err)
@@ -283,4 +282,172 @@ func (s *sequenceAI) Cancel(ctx context.Context, id a2a.TaskID) (*domain.Task, e
 	return &domain.Task{A2ATaskID: id, State: a2a.TaskStateCanceled}, nil
 }
 
-var _ = errors.Is
+// TestSearchFiltersBeforeTruncating guards PRD §4.1: zero-probability,
+// below-threshold, unknown and too-old candidates must not consume a top-k
+// slot.
+func TestSearchFiltersBeforeTruncating(t *testing.T) {
+	svc := newTestService(t, func(e string) A2AClient { return &fakeAI{endpoint: e} },
+		[]decider.Candidate{
+			{AgentID: "agent-1", Score: 0},   // zero probability: always dropped
+			{AgentID: "ghost", Score: 0.9},   // not a registered agent: dropped
+			{AgentID: "agent-1", Score: 0.8}, // valid
+		})
+	res, err := svc.Search(context.Background(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Candidates) != 1 || res.Candidates[0].AgentID != "agent-1" {
+		t.Fatalf("expected only the valid candidate, got %+v", res.Candidates)
+	}
+}
+
+// TestSearchMinScoreThreshold guards the search_min_score knob (PRD §4.1).
+func TestSearchMinScoreThreshold(t *testing.T) {
+	svc := newTestService(t, func(e string) A2AClient { return &fakeAI{endpoint: e} },
+		[]decider.Candidate{{AgentID: "agent-1", Score: 0.2}})
+	svc.cfg.SearchMinScore = 0.5
+	res, err := svc.Search(context.Background(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.NoGoodMatch || len(res.Candidates) != 0 {
+		t.Fatalf("expected no_good_match below threshold, got %+v", res)
+	}
+}
+
+// TestSearchReportsStaleAgents guards PRD §3.4: stale agents are reported
+// instead of being silently dropped.
+func TestSearchReportsStaleAgents(t *testing.T) {
+	svc := newTestService(t, func(e string) A2AClient { return &fakeAI{endpoint: e} }, nil)
+	svc.st.MarkStale("agent-1")
+	res, err := svc.Search(context.Background(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.StaleAgents) != 1 || res.StaleAgents[0] != "agent-1" {
+		t.Fatalf("expected stale_agents to list agent-1, got %+v", res)
+	}
+	if !res.NoGoodMatch {
+		t.Fatal("expected no_good_match when every agent is stale")
+	}
+}
+
+// TestInvokeStaleAgentRefused guards PRD §3.4: invoke_agent refuses a stale
+// agent instead of creating a task.
+func TestInvokeStaleAgentRefused(t *testing.T) {
+	svc := newTestService(t, func(e string) A2AClient { return &fakeAI{} }, nil)
+	svc.st.MarkStale("agent-1")
+	_, err := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
+	re, ok := err.(*domain.RegistryError)
+	if !ok || re.Code != domain.CodeAgentStale || !re.Retryable {
+		t.Fatalf("expected retryable agent_stale, got %v", err)
+	}
+}
+
+// TestInputMessageReplyKeepsLastState guards PRD §4.4: a Message-only reply
+// must not fabricate a state.
+func TestInputMessageReplyKeepsLastState(t *testing.T) {
+	ai := &fakeAI{
+		sendResult: &a2aclient.CreateResult{A2ATaskID: "u", State: a2a.TaskStateInputRequired},
+		inputState: a2a.TaskStateUnspecified,
+	}
+	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
+	res, err := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := svc.Input(context.Background(), res.TaskID, "here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.State != a2a.TaskStateInputRequired {
+		t.Fatalf("expected last observed state input-required, got %q", updated.State)
+	}
+}
+
+// TestReadResourceToleratesTransientPollError guards PRD §5.2: a retryable
+// poll failure keeps the hold alive and is reported on the final snapshot.
+func TestReadResourceToleratesTransientPollError(t *testing.T) {
+	ai := &flakyAI{
+		sendState: a2a.TaskStateWorking,
+		getErr:    domain.NewError(domain.CodeEndpointUnavailable, "temporary", true),
+	}
+	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
+	res, err := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := svc.ReadResource(context.Background(), res.TaskID)
+	if err != nil {
+		t.Fatalf("transient poll errors must not abort the hold: %v", err)
+	}
+	if env.State != a2a.TaskStateWorking {
+		t.Fatalf("expected last known state, got %q", env.State)
+	}
+	if env.Error == nil || env.Error.Code != domain.CodeEndpointUnavailable {
+		t.Fatalf("expected the last poll error on the snapshot, got %+v", env.Error)
+	}
+}
+
+// TestReadResourceFailsFastOnNonRetryablePollError guards PRD §5.2: a
+// non-retryable poll error (endpoint_gone) ends the hold immediately.
+func TestReadResourceFailsFastOnNonRetryablePollError(t *testing.T) {
+	ai := &flakyAI{
+		sendState: a2a.TaskStateWorking,
+		getErr:    domain.NewError(domain.CodeEndpointGone, "gone", false),
+	}
+	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
+	res, err := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = svc.ReadResource(context.Background(), res.TaskID)
+	re, ok := err.(*domain.RegistryError)
+	if !ok || re.Code != domain.CodeEndpointGone {
+		t.Fatalf("expected endpoint_gone, got %v", err)
+	}
+	if time.Since(start) > 40*time.Millisecond {
+		t.Fatal("non-retryable poll error must not wait for the deadline")
+	}
+}
+
+// TestReadResourceUnknownState guards PRD §5.2: an unexpected A2A state is
+// reported as internal_error instead of being passed through.
+func TestReadResourceUnknownState(t *testing.T) {
+	ai := &flakyAI{sendState: a2a.TaskStateWorking, getState: a2a.TaskState("TASK_STATE_BOGUS")}
+	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
+	res, err := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.ReadResource(context.Background(), res.TaskID)
+	re, ok := err.(*domain.RegistryError)
+	if !ok || re.Code != domain.CodeInternalError || re.Retryable {
+		t.Fatalf("expected non-retryable internal_error, got %v", err)
+	}
+}
+
+// flakyAI returns a fixed state on create and a configurable result on poll.
+type flakyAI struct {
+	sendState a2a.TaskState
+	getState  a2a.TaskState
+	getErr    error
+}
+
+func (f *flakyAI) Endpoint() string { return "http://a" }
+func (f *flakyAI) SendMessage(ctx context.Context, p string, push *a2a.PushConfig) (*a2aclient.CreateResult, error) {
+	return &a2aclient.CreateResult{A2ATaskID: "u", State: f.sendState}, nil
+}
+func (f *flakyAI) GetTask(ctx context.Context, id a2a.TaskID) (*domain.Task, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	return &domain.Task{A2ATaskID: id, State: f.getState}, nil
+}
+func (f *flakyAI) SendInput(ctx context.Context, id a2a.TaskID, contextID, in string) (*domain.Task, error) {
+	return &domain.Task{A2ATaskID: id}, nil
+}
+func (f *flakyAI) Cancel(ctx context.Context, id a2a.TaskID) (*domain.Task, error) {
+	return &domain.Task{A2ATaskID: id, State: a2a.TaskStateCanceled}, nil
+}
