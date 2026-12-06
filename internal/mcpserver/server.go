@@ -75,6 +75,14 @@ type inputInput struct {
 	Input  string `json:"input" jsonschema:"The instruction/input to send for an input-required task."`
 }
 
+// inputOutput extends the uniform shell with is_message for the message-only
+// reply case (PRD §4.4, §13.4).
+type inputOutput struct {
+	taskOutput
+	IsMessage bool   `json:"is_message,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
 type cancelInput struct {
 	TaskID string `json:"task_id" jsonschema:"The task id to cancel."`
 }
@@ -154,12 +162,17 @@ func (s *Server) registerTools() {
 		Description: "When a task is in the input-required state, provide the requested input/instruction. " +
 			"Routes back to the task's bound endpoint. The task id is a capability token; any client " +
 			"holding it may operate the task (no owner check).",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in inputInput) (*mcp.CallToolResult, taskOutput, error) {
-		t, err := s.svc.Input(ctx, in.TaskID, in.Input)
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in inputInput) (*mcp.CallToolResult, inputOutput, error) {
+		res, err := s.svc.Input(ctx, in.TaskID, in.Input)
 		if err != nil {
-			return toolErr(err), taskOutput{}, nil
+			return toolErr(err), inputOutput{}, nil
 		}
-		return nil, taskOutputOf(in.TaskID, t), nil
+		out := inputOutput{taskOutput: taskOutputOf(in.TaskID, res.Task)}
+		if res.IsMessage {
+			out.IsMessage = true
+			out.Note = "agent replied directly with a message; the task keeps its last observed state"
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(s.mcp, &mcp.Tool{

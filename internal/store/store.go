@@ -245,19 +245,6 @@ func (s *Store) ReapTombstones(now time.Time) int {
 	return n
 }
 
-// Tombstones returns the ids currently tombstoned with their deletion time.
-func (s *Store) Tombstones() map[string]time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[string]time.Time)
-	for id, a := range s.agents {
-		if !a.Active() && !a.DeletedAt.IsZero() {
-			out[id] = a.DeletedAt
-		}
-	}
-	return out
-}
-
 // Delete tombstones an agent (PRD §3.2): the id is retained and refused for
 // reuse. Existing bound tasks keep working until terminal.
 func (s *Store) Delete(id string) error {
@@ -320,13 +307,6 @@ func (s *Store) CheckEndpoint(agentID, endpoint string) EndpointCheck {
 		}
 	}
 	return EndpointRemoved
-}
-
-// EndpointStillValid reports whether endpoint is still in the agent's list.
-// Note: returns false for both "agent gone" and "endpoint removed"; prefer
-// CheckEndpoint when the distinction matters for error classification.
-func (s *Store) EndpointStillValid(agentID, endpoint string) bool {
-	return s.CheckEndpoint(agentID, endpoint) == EndpointOK
 }
 
 func equalFold(a, b string) bool {

@@ -69,16 +69,6 @@ func TestNotExpired(t *testing.T) {
 	}
 }
 
-func TestMarkExpired(t *testing.T) {
-	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
-	st.CreateTask(&domain.Task{ID: "t"})
-	st.MarkExpired("t")
-	tk, _ := st.PeekTask("t")
-	if !tk.Expired {
-		t.Fatal("expected task marked expired")
-	}
-}
-
 func TestDeleteTaskRemovesSubscription(t *testing.T) {
 	st := New(fixedFetcher(nil, nil), StoreConfig{CardCacheTTL: time.Minute, StaleFailThreshold: 3})
 	st.CreateTask(&domain.Task{ID: "t"})

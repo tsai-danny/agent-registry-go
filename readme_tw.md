@@ -118,9 +118,9 @@ duration 欄位在 config 檔用 Go duration 字串（`"10m"`、`"30s"`、`"3h"`
 - **必須置於 trust boundary 後方**：註冊 API（`registry_addr`，含 `DELETE /agents/{id}`）與
   push callback 端點（`/push/{task_id}`）**沒有內建認證**。請把 registry 部署在 trust boundary
   之後（MCP Gateway、帶認證的 reverse proxy，或僅限內網），切勿把這些 port 直接暴露於不受信任的網路。
-- **Push token**：push callback 以 per-task token（即 task id 本身，放 `A2A-Notification-Token`）驗證來源。
-  task id 為不可枚舉的 UUIDv7，但持有 task id 者仍可偽造 push；影響僅限於「提前 re-poll」，
-  因為 polling `tasks/get` 仍是 source of truth。
+- **Push token**：push callback 以 per-task crypto-random token（經 A2A 標準 `PushConfig.authentication`
+  交付，回呼時自帶 `Authorization: Bearer <token>`）驗證來源，constant-time compare 核對，不符回 401。
+  token 不落日誌；洩漏影響僅限於「提前 re-poll」，因為資料權威來源仍為 polling `tasks/get`。
 - **Task id 為 capability token**：任何持有 task id 的 client 都能 read/input/cancel（不綁 owner，刻意取捨，見 PRD §7.2）。
 - **Graceful shutdown**：shutdown 視窗（5s）短於 `max_block_time`（30s）；shutdown 時 in-flight 的
   resource read 會被取消並回 `request_canceled`，這是刻意取捨。

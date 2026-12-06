@@ -128,7 +128,7 @@ Duration fields use Go duration strings in the config file (`"10m"`, `"30s"`, `"
   `:8091`) so the internal registration API is not exposed on a publicly reachable port. Each task
   registers its push config with a per-task random token (`push_token`) as A2A `authentication`
   credentials; the listener requires `Authorization: Bearer <push_token>` and rejects mismatches with
-  HTTP 401. A push is only an acceleration hint — polling `tasks/get` stays the source of truth.
+  HTTP 401. A push is the primary wake-up channel; polling `tasks/get` stays the authoritative data source.
 - **Task ids are capability tokens**: any client holding a task id may read/input/cancel it (no
   owner binding, by design — see PRD §7.2).
 - **Graceful shutdown**: the shutdown window (5s) is shorter than `max_block_time` (30s); in-flight

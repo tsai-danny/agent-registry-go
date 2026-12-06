@@ -62,8 +62,6 @@ type Task struct {
 	A2ATaskID a2a.TaskID
 	// ContextID is the upstream A2A context id.
 	ContextID string
-	// Expired marks a task GC'd by lifetime/idle expiry.
-	Expired bool
 }
 
 // Terminal reports whether the state is terminal (immutable).

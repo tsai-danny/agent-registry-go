@@ -247,12 +247,15 @@ func TestInputForwards(t *testing.T) {
 	}
 	svc := newTestService(t, func(e string) A2AClient { return ai }, nil)
 	res, _ := svc.Invoke(context.Background(), "agent-1", "hi", "", "")
-	updated, err := svc.Input(context.Background(), res.TaskID, "here is input")
+	in, err := svc.Input(context.Background(), res.TaskID, "here is input")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.State != a2a.TaskStateWorking {
-		t.Fatalf("state: %s", updated.State)
+	if in.Task.State != a2a.TaskStateWorking {
+		t.Fatalf("state: %s", in.Task.State)
+	}
+	if in.IsMessage {
+		t.Fatal("task reply must not be flagged is_message")
 	}
 }
 
@@ -356,12 +359,15 @@ func TestInputMessageReplyKeepsLastState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, err := svc.Input(context.Background(), res.TaskID, "here")
+	in, err := svc.Input(context.Background(), res.TaskID, "here")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.State != a2a.TaskStateInputRequired {
-		t.Fatalf("expected last observed state input-required, got %q", updated.State)
+	if in.Task.State != a2a.TaskStateInputRequired {
+		t.Fatalf("expected last observed state input-required, got %q", in.Task.State)
+	}
+	if !in.IsMessage {
+		t.Fatal("message-only reply must be flagged is_message (PRD §4.4)")
 	}
 }
 

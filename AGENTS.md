@@ -91,7 +91,7 @@ flowchart LR
 ## sysone / A2A 依賴
 
 - **sysone**：`POST /v1/systemone`（TypeSafe/Jev-compatible），client timeout default 30s，**不自動 retry**；503→`decision_unavailable`+retryable，400/501→retryable=false。用法見 PRD §4.2。
-- **A2A**：client 連 agent endpoint；RR 在建立 task 時選 endpoint；push notification 僅為加速 hint，source of truth 為 polling `tasks/get`（PRD §5.4）。
+- **A2A**：client 連 agent endpoint；RR 在建立 task 時選 endpoint；push notification 為狀態變更的主要偵測通道，polling `tasks/get` 為補償通道與資料權威來源（PRD §5.2、§5.4）。
 
 ---
 

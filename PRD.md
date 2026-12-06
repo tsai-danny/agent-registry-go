@@ -210,8 +210,10 @@ flowchart LR
 - Agent runtime read MCP resource 時為同步等待；**registry 不 fork thread/goroutine**。
 - 每個 read 為一個 in-flight request，由 runtime 的單一等待驅動。
 - **bounded wait**：hold 最長 30 秒（見 §5.3）後回 still-working snapshot，讓 runtime 決定再 read（避免單一請求無限 hold）。
-- **notify 來源**：以 polling `tasks/get` 為 source of truth，A2A push 當加速 hint（NAT/反代下 push 脆弱）。
-- **poll 間距**：configable `poll_interval`（default 2 秒）；hold 期間每次喚醒（timer 或 push hint）才 poll 一次，
+- **notify 來源**：A2A push 為狀態變更的**主要偵測通道**；polling `tasks/get` 為**補償通道**
+  （push 未送達／agent 不支援 push 時兜底）與**資料權威來源**（push payload 不直接入庫，
+  喚醒後一律以 `tasks/get` 為準）。
+- **poll 間距**：configable `poll_interval`（default 2 秒）；hold 期間每次喚醒（timer 或 push notify）才 poll 一次，
   避免 hold 對 endpoint 造成 request storm。hold 進入時先 poll 一次取得最新 snapshot。
 - **transient poll 錯誤**：poll 失敗（endpoint 暫時不可用）不立即中斷 hold；記錄後於剩餘 block 時間內續 poll，
   直到 deadline 回最後已知 snapshot（其 `error` 欄帶最後一次 poll 錯誤）。若 agent 被刪除／endpoint 被移除
@@ -227,8 +229,8 @@ flowchart LR
 
 ### 5.4 Push Notification Callback
 
-- **實作 push notification callback**：task 建立時可註冊 callback URL；A2A push（`tasks/pushNotificationConfig`）設定為加速 hint。
-- **source of truth 仍為 polling `tasks/get`**；push 只用來即時喚醒 hold（notify），NAT/反代下 push 失敗不影響正確性（fallback 到 polling + max block 逾時回 snapshot）。
+- **實作 push notification callback**：task 建立時可註冊 callback URL；A2A push（`tasks/pushNotificationConfig`）設定為**主要喚醒通道**。
+- **資料權威來源仍為 polling `tasks/get`**；push 用來即時喚醒 hold（notify），push 失敗不影響正確性（fallback 到 polling + max block 逾時回 snapshot）。
 - **push 驗證**：registry 對每個 task 產生一把 crypto-random 回呼 token，經 A2A 標準
   `PushNotificationConfig.authentication`（scheme `Bearer`、credentials = 該 token）交給 agent；
   agent 回呼時自帶 `Authorization: Bearer <token>`，registry 以 constant-time compare 核對該 task 的 token，
@@ -390,6 +392,7 @@ stateDiagram-v2
 - 外部化 task store（Redis/DB）與 pub/sub，將 in-memory map 替換為共享儲存。
 - Task state、subscription、`bound_endpoint` 改為外部化；card cache 可選持久化。
 - 於單點設計階段先隔離好儲存介面，降低未來遷移成本。
+- Push 送達率最佳化（送達確認、重試策略）；目前以 polling 補償通道兜底，正確性不受影響。
 
 ---
 
@@ -408,6 +411,10 @@ stateDiagram-v2
 | `max_block_time` | 30 秒 | resource read hold 最長時間 |
 | `poll_interval` | 2 秒 | hold 期間對 endpoint 的 poll 間距（§5.2） |
 | `push_addr` | `:8091` | push callback listener（§5.4） |
+
+> **POC 階段可延後（deferrable）**：`poll_interval`、`tombstone_ttl`、`search_min_score` 三項在 POC 直接使用上表預設值即可，不作為驗收條件；實作已提供但**不保證微調語意穩定**，除非 POC 實測證明需要，否則不展開調整。
+>
+> **未列入上表的實作參數**（如 `stale_fail_threshold`，見 README）：同屬 deferrable，POC 期間沿用預設值，不展開調校。
 
 ---
 
@@ -449,3 +456,12 @@ stateDiagram-v2
 - **Push listener 分流**：`/push/{task_id}` 綁在獨立 `push_addr` listener，與無認證 admin API 分開（§5.4）；admin API 仍假設內網可信。
 - **Shutdown**：graceful shutdown 視窗（5s）短於 `max_block_time`（30s）；shutdown 時 in-flight hold 被取消回 `request_canceled`，為刻意取捨。
 - **註冊 API 無認證**：registration API 無內建認證，**必須部署於 trust boundary 後**（MCP Gateway / 內網），見 README。
+
+### 13.5 範圍控管規則（雪球上限）
+
+為防止 review 循環導致需求持續擴張，POC 階段遵守以下上限規則：
+
+1. **封存項目不展開**：本文件與 review 記錄中標記為「封存／未來 evolution」的項目（HA、多副本、持久化、認證強化等），在 POC 期間**不實作、不細化、不新增子章節**；只有在 POC 實測證明骨幹受阻時才可解封，且解封需先修訂本 PRD 並說明理由。
+2. **新 finding 的處理上限**：review 發現的問題若屬於「骨幹功能錯誤或偏離本 PRD」，直接修復；若屬於「細節優化或防御性增強」，一律記為封存，**不進入本輪實作**。每輪 review 的修復範圍以骨幹偏差為限。
+3. **設定面凍結**：§12 表中新增設定需附「POC 不加此設定會失敗」的具體理由；預設值一經定稿，POC 期間不調整（AGENTS.md 同步約束）。
+4. **文件與實作同步收斂**：PRD 章節只允許「修正偏差」與「記錄既有取捨」兩類變更；不為假想需求預寫規格。

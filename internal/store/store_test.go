@@ -98,9 +98,8 @@ func TestUpdateKeepsBoundEndpoint(t *testing.T) {
 	if _, err := st.Update(ctx, "u", []string{"http://new"}); err != nil {
 		t.Fatal(err)
 	}
-	if !st.EndpointStillValid("u", ep) {
+	if st.CheckEndpoint("u", ep) != EndpointRemoved {
 		// old endpoint was removed; bound task now returns endpoint_gone
-	} else {
 		t.Fatal("expected old endpoint to be gone after update")
 	}
 	// New tasks use new endpoint.

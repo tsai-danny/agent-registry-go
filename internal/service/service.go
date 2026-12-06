@@ -272,9 +272,17 @@ func (s *Service) Invoke(ctx context.Context, agentID, prompt, creatorHint strin
 	}, nil
 }
 
+// InputResult is the outcome of input_prompt. IsMessage is true when the agent
+// answered with a Message instead of a Task; the task keeps its last observed
+// state and the reply is reported inline (PRD §4.4, §13.4).
+type InputResult struct {
+	Task      *domain.Task
+	IsMessage bool
+}
+
 // Input forwards input to an input-required task at its bound endpoint
 // (PRD §4.4). No owner check (stateless capability token).
-func (s *Service) Input(ctx context.Context, taskID, input string) (*domain.Task, error) {
+func (s *Service) Input(ctx context.Context, taskID, input string) (*InputResult, error) {
 	t, ok := s.st.GetTask(taskID)
 	if !ok {
 		return nil, taskNotFound()
@@ -292,12 +300,16 @@ func (s *Service) Input(ctx context.Context, taskID, input string) (*domain.Task
 	}
 	// A Message-only reply carries no state: keep the last observed one instead
 	// of fabricating a state (PRD §4.4). The next read polls the real state.
-	if updated.State == a2a.TaskStateUnspecified {
+	isMessage := updated.State == a2a.TaskStateUnspecified
+	if isMessage {
 		updated.State = t.State
-		return updated, nil
 	}
 	s.st.UpdateTaskState(taskID, observationOf(updated))
-	return updated, nil
+	// Preserve registry-side binding fields; updated only carries A2A state.
+	updated.ID = t.ID
+	updated.AgentID = t.AgentID
+	updated.BoundEndpoint = t.BoundEndpoint
+	return &InputResult{Task: updated, IsMessage: isMessage}, nil
 }
 
 // Cancel cancels a task at its bound endpoint (PRD §4.5). Terminal tasks are
